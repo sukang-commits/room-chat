@@ -53,6 +53,18 @@
   .msg.auto .time { color: var(--muted); }
   .msg.auto img { max-width: 160px; }
   .msg.them .handled { display: block; font-size: 11px; color: #1d4ed8; font-weight: 700; margin-bottom: 2px; }
+  /* 답장 대기: 방 목록 위 요약 띠 + 방마다 대기 시간 */
+  .waitbar { background: #fef2f2; color: #991b1b; border-bottom: 1px solid #fecaca; padding: 9px 14px; font-size: 14px; }
+  .room .wait { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 999px; }
+  .room .wait.red { background: #fee2e2; color: #b91c1c; }
+  .room .wait.orange { background: #ffedd5; color: #c2410c; }
+  .room .wait.ok { background: #dcfce7; color: #15803d; }
+  .room .wait.auto { background: #e0ecff; color: #1d4ed8; }
+  .panel .chat-header h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel .chat-header .done { border: 1px solid #86efac; background: #f0fdf4; color: #15803d; border-radius: 10px; padding: 8px 12px; font-size: 14px; font-weight: 700; min-height: 40px; white-space: nowrap; flex-shrink: 0; }
+  .panel .chat-header .clear { white-space: nowrap; flex-shrink: 0; }
+  .panel .chat-header .clear .short { display: none; }
+  .alert .done { margin-top: 0; font-size: 17px; font-weight: 700; padding: 12px 22px; background: transparent; color: #fff; border: 2px solid rgba(255,255,255,.75); }
   .placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); font-size: 16px; text-align: center; line-height: 1.7; padding: 24px; }
   .placeholder .big { font-size: 44px; margin-bottom: 6px; }
   @keyframes blink { 50% { opacity: .35; } }
@@ -77,6 +89,10 @@
     .layout.open .sidebar { display: none; }
     .layout.open .panel { display: flex; }
     .panel .chat-header .back { display: inline-flex; align-items: center; justify-content: center; }
+    /* 좁은 창(포스 프로그램): 방 이름이 잘리지 않게 버튼을 짧게 */
+    .panel .chat-header { gap: 8px; padding: 10px 12px; }
+    .panel .chat-header .clear .long { display: none; }
+    .panel .chat-header .clear .short { display: inline; }
   }
 </style>
 </head>
@@ -110,6 +126,7 @@
 <div class="layout" id="layout">
   <aside class="sidebar">
     <div class="search"><input id="search" placeholder="방 번호 검색" inputmode="numeric" autocomplete="off"></div>
+    <div class="waitbar" id="waitbar" hidden></div>
     <div id="rooms"></div>
   </aside>
 
@@ -119,7 +136,8 @@
       <header class="chat-header">
         <button class="back" id="back" aria-label="목록으로">‹</button>
         <h1 id="roomTitle"></h1>
-        <button class="clear" id="clearBtn">대화 비우기 (퇴실)</button>
+        <button class="done" id="doneBtn" hidden title="직접 가서 해결했거나 답장이 필요 없으면 누르세요">✓ 처리 완료</button>
+        <button class="clear" id="clearBtn"><span class="long">대화 비우기 (퇴실)</span><span class="short">퇴실</span></button>
       </header>
       <main class="messages" id="messages"></main>
       <div class="quick" id="quick"></div>
@@ -133,11 +151,12 @@
 
 <!-- 전체화면 알림 -->
 <div class="alert" id="alert" hidden>
-  <div class="label">🔔 손님 메시지</div>
+  <div class="label" id="alertLabel">🔔 손님 메시지</div>
   <div class="room-big" id="alertRoom"></div>
   <div class="text" id="alertText"></div>
   <div class="more" id="alertMore"></div>
   <button id="alertOpen">확인하고 열기</button>
+  <button id="alertDone" class="done" hidden>✓ 처리 완료 · 답장 안 해도 돼요</button>
   <div class="hint">아무 곳이나 눌러도 열립니다</div>
 </div>
 
@@ -154,6 +173,7 @@
   let messages = {};       // roomId -> [msgs]
   let current = null;      // 선택된 방 id
   let password = null;
+  let OBSERVER = false;
   let pending = [];        // 아직 확인 안 한 알림 메시지들
 
   const $ = (id) => document.getElementById(id);
@@ -225,10 +245,14 @@
   function showAlert(m) {
     pending.push(m);
     const r = rooms.find((x) => x.id === m.room);
+    $('alertLabel').textContent = m.overdue ? '⏱ 답장을 기다리고 있어요' : '🔔 손님 메시지';
     $('alertRoom').textContent = r ? r.name : m.room + '번방';
     $('alertText').textContent = m.text;
     const others = [...new Set(pending.map((p) => p.room))].filter((id) => id !== m.room);
-    $('alertMore').textContent = others.length ? `다른 방도 기다리는 중: ${others.map((id) => (rooms.find((x) => x.id === id) || { name: id }).name).join(', ')}` : '';
+    const othersText = others.length ? `다른 방도 기다리는 중: ${others.map((id) => (rooms.find((x) => x.id === id) || { name: id }).name).join(', ')}` : '';
+    $('alertMore').textContent = m.overdue ? [`${fmtDur(Date.now() - m.since)}째 답장 없음`, othersText].filter(Boolean).join(' · ') : othersText;
+    $('alertOpen').textContent = m.overdue ? '열어서 답장하기' : '확인하고 열기';
+    $('alertDone').hidden = !m.overdue;
     $alert.hidden = false;
     startRinging();
     if (window.bultoonDesktop) window.bultoonDesktop.alert();   // 포스용 프로그램: 창을 맨 위로
@@ -245,14 +269,66 @@
   }
   $alert.onclick = () => acknowledge();
   $('alertOpen').onclick = (e) => { e.stopPropagation(); acknowledge(); };
+  // 다시 뜬 알림에서 "처리 완료": 방을 열지 않고 답장 대기에서 뺌
+  $('alertDone').onclick = (e) => {
+    e.stopPropagation();
+    const last = pending[pending.length - 1];
+    if (last) socket.emit('staff:dismiss', { room: last.room });
+    pending = []; $alert.hidden = true; stopRinging();
+    if (window.bultoonDesktop) window.bultoonDesktop.ack();
+  };
+
+  // ---------- 답장 대기 시간 ----------
+  const OVERDUE_MS = window.__OVERDUE_MS || 3 * 60 * 1000;   // 이만큼 답장이 없으면 빨간 알림을 한 번 더
+  const fmtDur = (ms) => {
+    const sec = Math.max(1, Math.round(ms / 1000));
+    if (sec < 60) return sec + '초';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + '분' + (min < 10 && sec % 60 ? ' ' + (sec % 60) + '초' : '');
+    return Math.floor(min / 60) + '시간 ' + (min % 60) + '분';
+  };
+  function waitChip(r, now) {
+    if (r.waitingSince) {
+      const ms = now - r.waitingSince, min = Math.floor(ms / 60000), late = ms >= OVERDUE_MS;
+      const label = min < 1 ? '방금 옴' : min >= 60 ? '1시간 넘게' : min + '분째';
+      return `<span class="wait ${late ? 'red' : 'orange'}">⏱ ${label}${late ? ' 답장 없음' : ''}</span>`;
+    }
+    if (!r.last) return '';
+    if (r.last.from === 'staff' && r.lastWait != null && now - r.lastReplyAt < 30 * 60000) return `<span class="wait ok">✓ ${fmtDur(r.lastWait)} 만에 답장</span>`;
+    if (r.last.from === 'guest' && r.last.auto) return '<span class="wait auto">자동 처리 · 답장 안 해도 됨</span>';
+    if (r.last.from === 'guest' && r.handledAt >= r.last.at) return '<span class="wait ok">✓ 처리 완료</span>';
+    return '';
+  }
+  function updateDoneBtn() { const r = current && rooms.find((x) => x.id === current); $('doneBtn').hidden = !(r && r.waitingSince); }
+  $('doneBtn').onclick = () => { if (current) socket.emit('staff:dismiss', { room: current }); };
+  // 3분 넘게 답장이 없는 방: 대기 한 번에 한 번만 다시 알림 (답장 쓰는 중이면 건너뜀)
+  let realerted = null;
+  const raKey = () => 'bultoon.realerted.' + (STORE.id || 'main');
+  function checkOverdue() {
+    if (!$alert.hidden || !rooms.length) return;
+    if (!realerted) { try { realerted = JSON.parse(localStorage.getItem(raKey()) || '{}'); } catch (e) { realerted = {}; } }
+    const now = Date.now();
+    const due = rooms.filter((r) => r.waitingSince && now - r.waitingSince >= OVERDUE_MS && realerted[r.id] !== r.waitingSince
+      && !(r.id === current && document.hasFocus() && $input.value.trim()))
+      .sort((a, b) => a.waitingSince - b.waitingSince);
+    if (!due.length) return;
+    const r = due[0];
+    realerted[r.id] = r.waitingSince;
+    try { localStorage.setItem(raKey(), JSON.stringify(realerted)); } catch (e) {}
+    showAlert({ room: r.id, text: r.waitText, at: now, overdue: true, since: r.waitingSince });
+  }
+  setInterval(() => { if (rooms.length) renderRooms(); checkOverdue(); }, window.__TICK_MS || 10000);
 
   // ---------- 방 목록 ----------
   function renderRooms() {
     $rooms.innerHTML = '';
     let total = 0;
     const q = $('search').value.trim();
-    const sorted = [...rooms].sort((a, b) =>
-      (b.unread > 0) - (a.unread > 0) || ((b.last && b.last.at) || 0) - ((a.last && a.last.at) || 0) || Number(a.id) - Number(b.id));
+    const now = Date.now();
+    // 답장 기다리는 방(오래 기다린 순) -> 안 읽은 방 -> 최근 대화 순
+    const rank = (r) => (r.waitingSince ? 0 : r.unread ? 1 : 2);
+    const sorted = [...rooms].sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.waitingSince - b.waitingSince : 0)
+      || ((b.last && b.last.at) || 0) - ((a.last && a.last.at) || 0) || Number(a.id) - Number(b.id));
     rooms.forEach((r) => { total += r.unread; });
     sorted.filter((r) => !q || r.name.includes(q)).forEach((r) => {
       const div = document.createElement('div');
@@ -262,6 +338,7 @@
         <div class="info">
           <div class="name"><span></span><time>${r.last ? fmt(r.last.at) : ''}</time></div>
           <div class="preview">${r.last ? '' : '대화 없음'}</div>
+          ${waitChip(r, now)}
         </div>
         ${r.unread ? `<span class="badge">${r.unread}</span>` : ''}`;
       div.querySelector('.num').textContent = r.name.replace('번방', '');
@@ -270,6 +347,13 @@
       div.onclick = () => open(r.id);
       $rooms.appendChild(div);
     });
+    const waiting = rooms.filter((r) => r.waitingSince);
+    if (waiting.length) {
+      const oldestMin = Math.floor((now - Math.min(...waiting.map((r) => r.waitingSince))) / 60000);
+      $('waitbar').innerHTML = `⏱ 답장을 기다리는 방 <b>${waiting.length}곳</b>` + (oldestMin >= 1 ? ` · 가장 오래 기다린 방 <b>${oldestMin >= 60 ? '1시간 넘게' : oldestMin + '분째'}</b>` : '');
+    }
+    $('waitbar').hidden = !waiting.length;
+    updateDoneBtn();
     $total.hidden = !total;
     $total.textContent = total;
     document.title = (total ? `🔴 (${total}) ` : '') + APP;
@@ -313,7 +397,15 @@
     if (!text || !current) return;
     socket.emit('staff:message', { room: current, text });
     $input.value = '';
+    typingSentAt = 0;
   }
+  // 답장을 치는 동안 손님 화면에 "직원이 답장 쓰는 중…" (2초에 한 번만 알림)
+  let typingSentAt = 0;
+  $input.addEventListener('input', () => {
+    if (!current || !$input.value.trim()) return;
+    const now = Date.now();
+    if (now - typingSentAt > 2000) { typingSentAt = now; socket.emit('staff:typing', { room: current }); }
+  });
   $('form').addEventListener('submit', (e) => { e.preventDefault(); send($input.value); });
 
   // ---------- 서버 연결 ----------
@@ -321,13 +413,14 @@
   async function loadConfig() {
     const cfg = await (await fetch(BASE + '/admin/config')).json();
     password = cfg.password;
+    OBSERVER = !!cfg.observer;   // 본사 비밀번호로 둘러보는 중이면 '포스 켜짐'으로 세지 않음
     STORE = cfg.store || STORE; showStoreName(STORE);
     QUICK = cfg.staffReplies || [];
     renderQuick();
   }
   async function join() {
     if (!password) await loadConfig();
-    socket.emit('staff:join', { store: STORE.key || STORE.id, password }, (res) => {
+    socket.emit('staff:join', { store: STORE.key || STORE.id, password, observer: OBSERVER }, (res) => {
       if (res.error) { alert(res.error); return; }
       // 서버가 새 버전으로 바뀌었으면(배포) 화면을 새로 불러옴
       if (window.__ver && res.version && res.version !== window.__ver) { safeReload(); return; }

@@ -18,6 +18,17 @@
   .chat-header .sub { font-size: 12px; }
   .chat-header .dot { width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; flex-shrink: 0; }
   .chat-header .dot.on { background: #22c55e; }
+  .chat-header .dot.off { background: #f59e0b; }
+  /* 포스(직원 화면)가 꺼져 있을 때 */
+  .offnote { margin: 8px 12px 0; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.5; word-break: keep-all; }
+  /* 읽음 표시 · 답장 쓰는 중 */
+  .rcpt { align-self: flex-end; font-size: 12px; font-weight: 700; margin-top: -4px; color: var(--muted); }
+  .rcpt.seen { color: #16a34a; font-weight: 800; }
+  .typing { align-self: flex-start; background: #fff; border: 1px solid var(--line); border-radius: 18px; border-bottom-left-radius: 6px; padding: 9px 14px; font-size: 13.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .typing .dots { display: inline-flex; gap: 4px; }
+  .typing .dots i { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; display: block; animation: tdot 1.2s infinite; }
+  .typing .dots i:nth-child(2) { animation-delay: .2s; } .typing .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes tdot { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 
   /* 탭: 💬 직원 호출 | 📖 안내 · 이벤트 (안내 탭에 보여줄 게 없으면 탭 줄 자체를 숨김) */
   .tabs2 { display: flex; background: var(--card); border-bottom: 1px solid var(--line); }
@@ -98,6 +109,7 @@
   <!-- 채팅 탭: 미끼 띠 + 대화 + 요청 버튼 + 입력 -->
   <section class="pane-chat" id="paneChat">
     <button type="button" class="teaser" id="teaser" hidden><span class="t1"></span><span class="t2"></span><span class="t3">보기 ›</span></button>
+    <div class="offnote" id="offnote" hidden>🙏 지금은 직원이 채팅을 바로 못 볼 수 있어요.<br>급한 일은 <b>카운터로 와 주세요.</b></div>
     <main class="messages" id="messages">
       <div class="empty" id="empty"><span class="big">💬</span>불편한 점을 남겨 주시면<br>직원이 바로 확인하고 답장합니다.<br><span class="muted">아래 버튼을 누르거나 직접 입력해 주세요.</span></div>
     </main>
@@ -296,6 +308,41 @@
 
   // ----- 대화 -----
   const fmt = (ts) => new Date(ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  let msgList = [];          // 화면에 보이는 메시지 (읽음 표시 계산용)
+  let readAt = 0;            // 직원이 이 방을 마지막으로 본 시각
+  let staffOnline = true;    // 매장 포스(직원 화면)가 켜져 있는지
+  const $rcpt = document.createElement('div');
+  const $typing = document.createElement('div');
+  $typing.className = 'typing';
+  $typing.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>직원이 답장 쓰는 중…';
+  let typingTimer = null;
+  // 마지막 손님 메시지 아래: 직원이 보기 전엔 "전송됨", 보면 "✓ 직원이 확인했어요" (답장이 오면 사라짐)
+  function updateReceipt() {
+    $rcpt.remove();
+    const lastGuest = [...msgList].reverse().find((m) => m.from === 'guest');
+    if (!lastGuest || lastGuest.auto || !lastGuest._el) return;
+    if (msgList.slice(msgList.indexOf(lastGuest) + 1).some((m) => m.from === 'staff' || m.from === 'auto')) return;
+    const seen = readAt >= lastGuest.at;
+    $rcpt.className = 'rcpt' + (seen ? ' seen' : '');
+    $rcpt.textContent = seen ? '✓ 직원이 확인했어요' : '전송됨';
+    lastGuest._el.after($rcpt);
+  }
+  function showTyping() {
+    clearTimeout(typingTimer);
+    $msgs.appendChild($typing);
+    $msgs.scrollTop = $msgs.scrollHeight;
+    typingTimer = setTimeout(hideTyping, 5000);
+  }
+  function hideTyping() { clearTimeout(typingTimer); $typing.remove(); }
+  function setStatus() {
+    $dot.className = 'dot ' + (staffOnline ? 'on' : 'off');
+    $('status').textContent = staffOnline ? '직원이 바로 확인합니다' : '답장이 늦을 수 있어요';
+    $('offnote').hidden = staffOnline;
+  }
+  function clearMessages() {
+    msgList = []; hideTyping(); $rcpt.remove();
+    $msgs.querySelectorAll('.msg').forEach((e) => e.remove());
+  }
   function render(m) {
     $empty.style.display = 'none';
     const div = document.createElement('div');
@@ -309,7 +356,12 @@
       div.innerHTML = `<span class="text"></span><span class="time">${m.from === 'staff' ? '직원 · ' : ''}${fmt(m.at)}</span>`;
     }
     div.querySelector('.text').textContent = m.text;
+    if (m.from === 'staff') hideTyping();
     $msgs.appendChild(div);
+    if ($typing.isConnected) $msgs.appendChild($typing);   // "답장 쓰는 중"은 항상 맨 아래
+    m._el = div;
+    msgList.push(m);
+    updateReceipt();
     if (m.image) div.querySelector('img').onload = () => { $msgs.scrollTop = $msgs.scrollHeight; };
     $msgs.scrollTop = $msgs.scrollHeight;
   }
@@ -326,19 +378,24 @@
       const storeName = (res.store && res.store.name) || '벌툰';
       $('roomName').textContent = storeName;
       document.title = storeName + ' 채팅';
-      $('status').textContent = '직원이 바로 확인합니다';
-      $msgs.querySelectorAll('.msg').forEach((e) => e.remove());
+      readAt = res.readAt || 0;
+      staffOnline = res.staffOnline !== false;
+      setStatus();
+      clearMessages();
       $empty.style.display = res.messages.length ? 'none' : '';
       res.messages.forEach(render);
     });
   });
-  socket.on('disconnect', () => { $dot.classList.remove('on'); $('status').textContent = '연결이 끊겼습니다. 다시 연결하는 중…'; });
+  socket.on('disconnect', () => { $dot.className = 'dot'; $('status').textContent = '연결이 끊겼습니다. 다시 연결하는 중…'; $('offnote').hidden = true; hideTyping(); });
+  socket.on('read', ({ at }) => { readAt = at || Date.now(); updateReceipt(); });
+  socket.on('typing', showTyping);
+  socket.on('presence', ({ online }) => { staffOnline = !!online; if (socket.connected) setStatus(); });
   socket.on('message', (m) => {
     render(m);
     // 안내 탭을 보는 중에 직원 답장이 오면 채팅 탭에 숫자 표시
     if (tab === 'info' && m.from === 'staff') { unseenStaff++; const c = $('chatCnt'); c.textContent = unseenStaff; c.hidden = false; }
   });
-  socket.on('cleared', () => { $msgs.querySelectorAll('.msg').forEach((e) => e.remove()); $empty.style.display = ''; });
+  socket.on('cleared', () => { clearMessages(); $empty.style.display = ''; });
   socket.on('settings', loadButtons);
 
   function send(text, quick, noAuto) {

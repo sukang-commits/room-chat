@@ -25,6 +25,27 @@ const STORES_FILE = path.join(DATA_DIR, 'stores.json');                // 추가
 const KST_OFFSET = 9 * 3600000;
 const BUILD_ID = (process.env.RENDER_GIT_COMMIT || '').slice(0, 10) || String(Date.now());   // 배포 버전. 바뀌면 열려 있는 화면이 스스로 새로고침
 
+// ---------- 포스(직원 화면) 접속 상태 ----------
+// 매장마다 직원 화면이 몇 개 켜져 있는지 셈. 매장 정보를 다시 읽어도(본사에서 이름 변경 등) 유지되게 매장 밖에 둠
+const OFFLINE_GRACE = parseInt(process.env.OFFLINE_GRACE_MS || '60000', 10);   // 꺼지고 이만큼 지나야 '꺼짐' (재시작·잠깐 끊김은 무시)
+const PRESENCE_TICK = parseInt(process.env.PRESENCE_TICK_MS || '10000', 10);
+const SERVER_START = Date.now();
+const PRESENCE_FILE = path.join(DATA_DIR, 'presence.json');
+const staffConn = {};       // 매장 아이디 -> 연결된 직원 화면 수
+const presenceShown = {};   // 매장 아이디 -> 손님 화면에 마지막으로 알린 상태
+let presenceSeen = {};      // 매장 아이디 -> 직원 화면이 마지막으로 켜져 있던 시각 (재시작해도 남게 파일로 저장)
+try { presenceSeen = JSON.parse(fs.readFileSync(PRESENCE_FILE, 'utf8')) || {}; } catch (e) {}
+const savePresence = () => { try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(PRESENCE_FILE, JSON.stringify(presenceSeen)); } catch (e) {} };
+
+// "감사합니다", "네", "ㅇㅋ", 👍 같은 인사·대답은 답장이 필요 없는 메시지로 봄 (답장 대기·응답 시간 계산에서 뺌)
+const THANKS_RE = /^(?:감사(?:합니다|해요|드려요|드립니다)?|고마(?:워요|워|웡|와요|습니다)|넵|네|넹|예|ㅇㅋ|ㅇㅇ|ok|okay|오케이|오키|알겠(?:어요|습니다)|알았어요|확인(?:했어요|했습니다)?|좋아요|ㄱㅅ|thanks?|thx|땡큐|수고(?:하세요|하셨어요|많으세요)?)+$/i;
+function isThanks(text) {
+  const raw = String(text || '');
+  const a = raw.replace(/[\s~!.,…^·]+/g, '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, '');
+  if (!a) return !/[?？]/.test(raw);   // 이모지만(👍🙏) -> 인사, 물음표만 -> 답장 필요
+  return THANKS_RE.test(a) || THANKS_RE.test(a.replace(/[ㅎㅋ]+$/, ''));
+}
+
 const DEFAULT_SETTINGS = {
   guestButtons: [
     { id: 'cold', label: '추워요 🥶', kind: 'request', on: false, reply: '', image: '', keywords: ['추워', '춥', '에어컨 꺼', '난방'], suggest: ['너무 추워요', '에어컨 꺼주세요', '난방 올려주세요'] },
@@ -86,7 +107,7 @@ function createStore(id, cfg) {
 
   // ---------- 대화 저장 (messages.json) ----------
   const DATA_FILE = path.join(dir, 'messages.json');
-  S.data = { messages: {}, lastRead: {} };
+  S.data = { messages: {}, lastRead: {}, dismissed: {} };   // dismissed: 방별 '처리 완료' 누른 시각
   try { if (fs.existsSync(DATA_FILE)) S.data = Object.assign(S.data, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch (e) { console.error(`[${id}] 저장 파일을 읽지 못했습니다. 새로 시작합니다.`, e.message); }
   let saveTimer = null;
   S.save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(DATA_FILE, JSON.stringify(S.data)); }, 300); };
@@ -99,6 +120,7 @@ function createStore(id, cfg) {
   S.logStat = (msg) => {
     const row = { room: msg.room, from: msg.from, text: msg.text, at: msg.at };
     if (msg.image) row.image = msg.image;
+    if (msg.auto) row.auto = true;   // 자동 답변으로 처리된 손님 메시지
     S.statsLog.push(row);
     fs.appendFile(STATS_FILE, JSON.stringify(row) + '\n', () => {});
   };
@@ -116,11 +138,22 @@ function createStore(id, cfg) {
     const last = [...msgs].reverse().find((m) => m.from !== 'auto') || null;
     const lastRead = S.data.lastRead[roomId] || 0;
     const unread = msgs.filter((m) => m.from === 'guest' && !m.auto && m.at > lastRead).length;   // 자동 답변으로 처리된 건 안 읽음에서 제외
-    return { ...S.roomById[roomId], last, unread };
+    // 답장 대기: 마지막 직원 답장(또는 '처리 완료') 뒤에 온 손님 메시지 중, 자동 답변·인사말이 아닌 첫 메시지 시각
+    const handledAt = (S.data.dismissed || {})[roomId] || 0;
+    let waitingSince = null, waitText = '', lastWait = null, lastReplyAt = 0;
+    for (const m of msgs) {
+      if (m.from === 'staff') { if (waitingSince) lastWait = m.at - waitingSince; waitingSince = null; waitText = ''; lastReplyAt = m.at; }
+      else if (m.from === 'guest' && !m.auto && !isThanks(m.text) && m.at > handledAt) { if (!waitingSince) waitingSince = m.at; waitText = m.text; }
+    }
+    return { ...S.roomById[roomId], last, unread, waitingSince, waitText, lastWait, lastReplyAt, handledAt };
   };
+  // 포스 접속 상태
+  S.staffConnected = () => (staffConn[id] || 0) > 0;
+  S.lastSeen = () => (S.staffConnected() ? Date.now() : presenceSeen[id] || 0);
+  S.staffOnline = () => S.staffConnected() || Date.now() - (presenceSeen[id] || 0) < OFFLINE_GRACE || Date.now() - SERVER_START < OFFLINE_GRACE;
   S.allSummaries = () => S.rooms.map((r) => S.roomSummary(r.id));
   S.reset = () => {
-    S.data = { messages: {}, lastRead: {} }; S.save();
+    S.data = { messages: {}, lastRead: {}, dismissed: {} }; S.save();
     S.statsLog = []; try { fs.writeFileSync(STATS_FILE, ''); } catch (e) {}
   };
 
@@ -268,6 +301,37 @@ function createStore(id, cfg) {
     return S.settings;
   };
 
+  // ---------- 응답 시간 (통계·본사 비교 공통) ----------
+  // 자동 답변으로 끝난 손님 메시지와 "감사합니다" 같은 인사는 답장이 필요 없는 것으로 봄.
+  // 직원 답장 또는 '처리 완료'까지를 응답 시간으로, 퇴실(대화 비우기)은 답장 없이 끝난 것으로 봄.
+  S.responseStats = (since, until = Date.now()) => {
+    const rows = S.statsLog.filter((r) => r.at >= since && r.at <= until);
+    const autoHandled = new Set(), lastGuest = {};   // 예전 기록엔 자동 처리 표시가 없어서 바로 뒤 자동 답변으로 판단
+    for (const r of rows) {
+      if (r.from === 'guest') lastGuest[r.room] = r;
+      else if (r.from === 'auto' && lastGuest[r.room] && r.at - lastGuest[r.room].at < 5000) autoHandled.add(lastGuest[r.room]);
+    }
+    const guests = rows.filter((r) => r.from === 'guest');
+    const need = new Set(guests.filter((r) => !r.auto && !autoHandled.has(r) && !isThanks(r.text)));
+    const waits = [], open = {};
+    let noReply = 0, closedLate = 0;
+    for (const r of rows) {
+      if (r.from === 'guest') { if (need.has(r) && !(r.room in open)) open[r.room] = r.at; }
+      else if (r.from === 'staff' || r.from === 'handled') { if (r.room in open) { const w = r.at - open[r.room]; if (w <= 2 * 3600000) waits.push(w); delete open[r.room]; } }
+      else if (r.from === 'system' && r.room in open) { noReply++; if (r.at - open[r.room] > 180000) closedLate++; delete open[r.room]; }
+    }
+    waits.sort((a, b) => a - b);
+    const stillOpen = Object.values(open);
+    return {
+      requests: guests.length, needReply: need.size, answered: waits.length,
+      avgWait: waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length) : null,
+      medWait: waits.length ? waits[Math.floor(waits.length / 2)] : null,
+      over3: waits.filter((w) => w > 180000).length + stillOpen.filter((t) => until - t > 180000).length + closedLate,
+      unanswered: stillOpen.length + noReply,
+      auto: rows.filter((r) => r.from === 'auto').length,
+    };
+  };
+
   // ---------- 통계 ----------
   S.buildStats = (days) => {
     const now = Date.now();
@@ -292,17 +356,8 @@ function createStore(id, cfg) {
     const byDay = {};
     for (let i = days - 1; i >= 0; i--) byDay[dayKey(now - i * dayMs)] = 0;
     guest.forEach((r) => { const k = dayKey(r.at); if (k in byDay) byDay[k]++; });
-    // 응답 시간: 손님 메시지 뒤 같은 방의 첫 직원 답장까지 (2시간 넘으면 제외)
-    const waits = [];
-    const sorted = [...rows].sort((a, b) => a.at - b.at);
-    const open = {};
-    sorted.forEach((r) => {
-      if (r.from === 'guest') { if (!(r.room in open)) open[r.room] = r.at; }
-      else if (r.room in open) { const w = r.at - open[r.room]; if (w <= 2 * 3600000) waits.push(w); delete open[r.room]; }
-    });
-    waits.sort((a, b) => a - b);
-    const avgWait = waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length) : null;
-    const medWait = waits.length ? waits[Math.floor(waits.length / 2)] : null;
+    // 응답 시간: 손님 메시지 뒤 같은 방의 첫 직원 답장(또는 처리 완료)까지 (2시간 넘으면 평균에서 제외)
+    const rs = S.responseStats(since, now);
     return {
       days,
       totals: {
@@ -314,7 +369,7 @@ function createStore(id, cfg) {
         auto: autoCount,
         faqViews,
         activeRooms: Object.values(byRoom).filter((b) => b.guest > 0).length,
-        avgWait, medWait, answered: waits.length, unanswered: Object.keys(open).length,
+        avgWait: rs.avgWait, medWait: rs.medWait, answered: rs.answered, unanswered: rs.unanswered, over3: rs.over3,
       },
       byRoom: Object.values(byRoom).sort((a, b) => b.guest - a.guest || Number(a.id) - Number(b.id)),
       byText: Object.entries(byText).map(([text, n]) => ({ text, n })).sort((a, b) => b.n - a.n).slice(0, 10),
@@ -337,7 +392,7 @@ function createStore(id, cfg) {
     const today = new Date(Date.now() + KST_OFFSET).toISOString().slice(0, 10);
     const todayCount = S.statsLog.filter((r) => r.from === 'guest' && new Date(r.at + KST_OFFSET).toISOString().slice(0, 10) === today).length;
     const unread = S.allSummaries().reduce((n, r) => n + r.unread, 0);
-    return { id, key, name: S.name, isMain, roomCount: S.rooms.length, roomNames: S.rooms.map((r) => r.name), urlBase, todayCount, unread, total: S.statsLog.filter((r) => r.from === 'guest').length };
+    return { id, key, name: S.name, isMain, roomCount: S.rooms.length, roomNames: S.rooms.map((r) => r.name), urlBase, todayCount, unread, total: S.statsLog.filter((r) => r.from === 'guest').length, online: S.staffConnected(), lastSeen: S.lastSeen() };
   };
   return S;
 }
@@ -450,7 +505,7 @@ function hqAuth(req, res, next) {
 }
 const pub = (f) => path.join(__dirname, 'public', f);
 const fmtKST = (ts) => { const d = new Date(ts + KST_OFFSET); return d.toISOString().slice(0, 10) + ' ' + d.toISOString().slice(11, 16); };
-const FROM_LABEL = { guest: '손님', staff: '직원', auto: '자동 답변', system: '시스템', faq: '안내 조회' };
+const FROM_LABEL = { guest: '손님', staff: '직원', auto: '자동 답변', system: '시스템', faq: '안내 조회', handled: '처리 완료' };
 
 // =====================================================================
 // 매장 라우터: 기본 매장은 / 아래, 추가 매장은 /s/<매장아이디>/ 아래에 같은 경로로 붙음
@@ -492,7 +547,7 @@ storeRouter.get('/admin/log', adminAuth, (req, res) => res.sendFile(pub('log.htm
 storeRouter.get('/admin/settings', adminAuth, (req, res) => res.sendFile(pub('settings.html')));
 storeRouter.get('/admin/config', adminAuth, (req, res) => {
   const st = req.store;
-  res.json({ store: { id: st.id, key: st.key, name: st.name }, base: st.urlBase, password: st.password, rooms: st.rooms.map((r) => ({ ...r, slug: st.roomSlug(r.id) })), baseUrl: baseUrl(req), guestBase: `${baseUrl(req)}${st.urlBase}`, staffReplies: st.settings.staffReplies });
+  res.json({ store: { id: st.id, key: st.key, name: st.name }, base: st.urlBase, password: st.password, observer: basicPassword(req) !== st.password, rooms: st.rooms.map((r) => ({ ...r, slug: st.roomSlug(r.id) })), baseUrl: baseUrl(req), guestBase: `${baseUrl(req)}${st.urlBase}`, staffReplies: st.settings.staffReplies });
 });
 // 기록 전체 삭제 (대화 + 통계). 통계 페이지의 버튼에서 호출
 storeRouter.post('/admin/reset', adminAuth, (req, res) => {
@@ -559,6 +614,17 @@ storeRouter.get('/api/qr/:room.svg', adminAuth, (req, res) => {
 // 본사 페이지 (/hq): 매장 목록, 추가, 이름·방·비밀번호 변경
 // =====================================================================
 app.get('/hq', hqAuth, (req, res) => res.sendFile(pub('hq.html')));
+// 매장별 응대 현황 (오늘 / 최근 N일): 응답 시간 순위, 포스 접속 상태, 지금 답장 기다리는 방
+app.get('/hq/overview.json', hqAuth, (req, res) => {
+  const now = Date.now();
+  const p = String(req.query.period || 'today');
+  const days = p === 'today' ? 0 : Math.min(90, Math.max(1, parseInt(p, 10) || 7));
+  const since = days ? now - days * 86400000 : kstDayStart(new Date(now + KST_OFFSET).toISOString().slice(0, 10));
+  res.json({ now, since, period: days ? String(days) : 'today', stores: Object.values(stores).map((s) => {
+    const rooms = s.allSummaries();
+    return { id: s.id, name: s.name, isMain: s.id === 'main', urlBase: s.urlBase, online: s.staffConnected(), lastSeen: s.lastSeen(), ...s.responseStats(since, now), waitingNow: rooms.filter((r) => r.waitingSince).length, unread: rooms.reduce((n, r) => n + r.unread, 0) };
+  }) });
+});
 app.get('/hq/stores.json', hqAuth, (req, res) => res.json({ baseUrl: baseUrl(req), stores: Object.values(stores).map((s) => ({ ...s.summary(), password: s.password })) }));
 app.post('/hq/stores', hqAuth, (req, res) => {
   const b = req.body || {};
@@ -631,7 +697,7 @@ io.on('connection', (socket) => {
     if (!room) return cb && cb({ error: '잘못된 주소입니다. QR을 다시 찍어 주세요.' });
     socket.data.role = 'guest'; socket.data.store = st.id; socket.data.room = room;
     socket.join(`room:${st.id}:${room}`); socket.join(`guests:${st.id}`);
-    cb && cb({ store: { id: st.id, name: st.name }, room: st.roomById[room], messages: st.history(room), version: BUILD_ID });
+    cb && cb({ store: { id: st.id, name: st.name }, room: st.roomById[room], messages: st.history(room), version: BUILD_ID, readAt: st.data.lastRead[room] || 0, staffOnline: st.staffOnline() });
   });
 
   // 손님 메시지
@@ -666,14 +732,21 @@ io.on('connection', (socket) => {
   });
 
   // 직원 입장: { store, password }
-  socket.on('staff:join', ({ store: sid, password }, cb) => {
+  socket.on('staff:join', ({ store: sid, password, observer }, cb) => {
     const st = getStore(sid);
     const ip = String((socket.handshake.headers['x-forwarded-for'] || '').split(',')[0].trim() || socket.handshake.address || '');
     if (isBlocked(ip)) return cb && cb({ error: '비밀번호를 너무 많이 틀렸습니다. 10분 뒤에 다시 시도하세요.' });
     if (!st || (password !== st.password && !isMaster(password))) { noteFail(ip); return cb && cb({ error: '비밀번호가 틀렸습니다.' }); }
     noteOk(ip);
+    if (socket.data.counted && socket.data.store !== st.id) { staffLeft(socket.data.store); socket.data.counted = false; }
     socket.data.role = 'staff'; socket.data.store = st.id;
     socket.join(`staff:${st.id}`);
+    if (!socket.data.counted && !observer && password === st.password) {
+      socket.data.counted = true;
+      staffConn[st.id] = (staffConn[st.id] || 0) + 1;
+      presenceSeen[st.id] = Date.now();
+      broadcastPresence(st.id);
+    }
     cb && cb({ store: { id: st.id, name: st.name }, rooms: st.allSummaries(), messages: st.data.messages, version: BUILD_ID });
   });
 
@@ -696,8 +769,35 @@ io.on('connection', (socket) => {
     if (socket.data.role !== 'staff' || !st || !st.roomById[room]) return;
     st.data.lastRead[room] = Date.now();
     st.save();
+    io.to(`room:${st.id}:${room}`).emit('read', { at: st.data.lastRead[room] });   // 손님 화면: "직원이 확인했어요"
     io.to(`staff:${st.id}`).emit('rooms', st.allSummaries());
   });
+
+  // 직원이 답장을 치는 중 -> 손님 화면에 "답장 쓰는 중…"
+  socket.on('staff:typing', ({ room }) => {
+    const st = storeById(socket.data.store);
+    if (socket.data.role !== 'staff' || !st || !st.roomById[room]) return;
+    const now = Date.now();
+    if (now - (socket.data.typingAt || 0) < 1000) return;
+    socket.data.typingAt = now;
+    io.to(`room:${st.id}:${room}`).emit('typing');
+  });
+
+  // 처리 완료 (답장 없이 끝냄: 직접 가서 해결, 인사 등) -> 답장 대기에서 빠짐
+  socket.on('staff:dismiss', ({ room }) => {
+    const st = storeById(socket.data.store);
+    if (socket.data.role !== 'staff' || !st || !st.roomById[room]) return;
+    const now = Date.now();
+    st.data.dismissed = st.data.dismissed || {};
+    st.data.dismissed[room] = now;
+    st.data.lastRead[room] = now;
+    st.save();
+    st.logStat({ room, from: 'handled', text: '처리 완료 (답장 없이)', at: now });
+    io.to(`room:${st.id}:${room}`).emit('read', { at: now });
+    io.to(`staff:${st.id}`).emit('rooms', st.allSummaries());
+  });
+
+  socket.on('disconnect', () => { if (socket.data.role === 'staff' && socket.data.counted) staffLeft(socket.data.store); });
 
   // 직원이 방 대화 비우기 (퇴실 처리)
   socket.on('staff:clear', ({ room }) => {
@@ -706,12 +806,30 @@ io.on('connection', (socket) => {
     if (st.history(room).length) st.logStat({ room, from: 'system', text: '퇴실 처리 (대화 비우기)', at: Date.now() });
     st.data.messages[room] = [];
     st.data.lastRead[room] = Date.now();
+    if (st.data.dismissed) delete st.data.dismissed[room];
     st.save();
     io.to(`room:${st.id}:${room}`).emit('cleared');
     io.to(`staff:${st.id}`).emit('cleared', { room });
     io.to(`staff:${st.id}`).emit('rooms', st.allSummaries());
   });
 });
+
+// 직원 화면이 꺼짐/켜짐 바뀌면 그 매장 손님 화면에 알림 ("답장이 늦을 수 있어요" / "직원이 바로 확인합니다")
+function broadcastPresence(storeId) {
+  const st = stores[storeId];
+  if (!st) return;
+  const online = st.staffOnline();
+  if (presenceShown[storeId] !== online) { presenceShown[storeId] = online; io.to(`guests:${storeId}`).emit('presence', { online }); }
+}
+function staffLeft(storeId) {
+  staffConn[storeId] = Math.max(0, (staffConn[storeId] || 0) - 1);
+  if (!staffConn[storeId]) { presenceSeen[storeId] = Date.now(); savePresence(); }
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const id of Object.keys(stores)) { if (staffConn[id] > 0) presenceSeen[id] = now; broadcastPresence(id); }
+}, PRESENCE_TICK);
+setInterval(savePresence, 60000);
 
 server.listen(PORT, () => {
   console.log(`방 채팅 서버 실행 중: http://localhost:${PORT} (버전 ${BUILD_ID})`);

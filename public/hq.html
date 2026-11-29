@@ -36,6 +36,29 @@
   form.add .actions { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
   .msg { font-size: 14px; } .msg.ok { color: #15803d; } .msg.err { color: #b91c1c; }
   @media (max-width: 640px) { form.add { grid-template-columns: 1fr; } }
+  /* 매장별 응대 현황 */
+  .period { display: flex; gap: 6px; }
+  .period button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 15px; font-size: 14px; font-weight: 700; min-height: 38px; }
+  .period button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .offline { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; border-radius: 14px; padding: 12px 16px; font-size: 15px; margin-bottom: 10px; line-height: 1.5; }
+  .tbl { padding: 4px 6px; margin-bottom: 8px; }
+  .tbl .scroll { overflow-x: auto; }
+  .tbl table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .tbl th, .tbl td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .tbl tbody tr:last-child td { border-bottom: 0; }
+  .tbl th { color: var(--muted); font-weight: 700; font-size: 13px; }
+  .tbl td.n, .tbl th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .tbl td.rk { font-weight: 900; color: var(--brand); font-size: 17px; width: 44px; text-align: center; }
+  .tbl td.nm a { color: var(--text); font-weight: 700; text-decoration: none; }
+  .tbl td.nm a:hover { text-decoration: underline; }
+  .pos { font-size: 12.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
+  .pos.on { background: #dcfce7; color: #15803d; } .pos.off { background: #fee2e2; color: #b91c1c; } .pos.none { background: #f3f4f6; color: #6b7280; }
+  .hbar { display: flex; align-items: center; gap: 8px; }
+  .hbar i { display: block; height: 10px; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .hbar b { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .tbl tr.bad td { background: #fff7f7; }
+  .tbl td.warnnum { color: #b91c1c; font-weight: 800; }
+  .note { font-size: 13px; color: var(--muted); margin: 6px 2px 28px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -44,6 +67,14 @@
   <span class="grow"></span>
 </header>
 <main class="page">
+  <div class="toolbar"><h1>매장별 응대 현황</h1><div class="period" id="period"><button type="button" data-p="today" class="on">오늘</button><button type="button" data-p="7">7일</button><button type="button" data-p="30">30일</button></div></div>
+  <div id="offline"></div>
+  <div class="card tbl"><div class="scroll"><table>
+    <thead><tr><th>순위</th><th>매장</th><th>포스</th><th class="n">손님 요청</th><th>평균 응답 시간</th><th class="n">3분 넘게 기다림</th><th class="n">자동 해결</th><th class="n">지금 대기</th></tr></thead>
+    <tbody id="rank"><tr><td colspan="8" class="muted">불러오는 중…</td></tr></tbody>
+  </table></div></div>
+  <p class="note">순위는 평균 응답 시간이 빠른 순서입니다. 응답 시간은 손님 메시지부터 첫 직원 답장 또는 "처리 완료"까지이며, 자동 답변으로 끝난 메시지와 "감사합니다" 같은 인사는 빼고 계산합니다. "포스"는 매장 직원 화면(포스 프로그램)이 켜져 있는지입니다. 30초마다 새로 고칩니다.</p>
+
   <div class="toolbar"><h1>매장 관리</h1></div>
   <p class="help">매장마다 대화·통계·설정·사진·QR 비밀코드·비밀번호가 따로 저장됩니다. 매장 주소에는 추측할 수 없는 무작위 코드가 들어가서, 주소와 비밀번호를 둘 다 아는 사람만 들어갈 수 있습니다. 매장 직원은 자기 매장만, 본사 비밀번호로는 모든 매장에 들어갈 수 있습니다. 기능은 고치면 모든 매장에 한 번에 적용됩니다.</p>
   <div class="toolbar" style="margin-bottom:10px"><span class="muted" style="font-size:14px;flex:1">기본 매장을 뺀 다른 매장들의 비밀번호를 한 번에 같은 값으로 맞출 수 있습니다.</span><button type="button" class="btn btn-sm" id="allPwBtn">다른 매장 비밀번호 모두 같게 바꾸기</button></div>
@@ -132,6 +163,49 @@
     $('addForm').reset(); load();
   };
   load();
+
+  // ---------- 매장별 응대 현황 ----------
+  let period = 'today';
+  const HOUR12 = 12 * 3600000;
+  const fmtDur = (ms) => {
+    const sec = Math.max(1, Math.round(ms / 1000));
+    if (sec < 60) return sec + '초';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + '분' + (min < 10 && sec % 60 ? ' ' + (sec % 60) + '초' : '');
+    return Math.floor(min / 60) + '시간 ' + (min % 60) + '분';
+  };
+  const ago = (ms) => { const m = Math.max(1, Math.floor(ms / 60000)); if (m < 60) return m + '분'; const h = Math.floor(m / 60); return h < 24 ? h + '시간' : Math.floor(h / 24) + '일'; };
+  // 꺼진 지 2분이 넘었고, 12시간 안에 켜져 있던 매장만 '꺼짐' 경고 (아직 안 쓰는 매장은 경고 안 함)
+  const isOff = (s, now) => !s.online && s.lastSeen && now - s.lastSeen > 120000 && now - s.lastSeen < HOUR12;
+  async function loadOverview() {
+    let d;
+    try { const r = await fetch('/hq/overview.json?period=' + period, { cache: 'no-store' }); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
+    const now = d.now;
+    $('offline').innerHTML = d.stores.filter((s) => isOff(s, now)).map((s) => `<div class="offline">🔌 <b>${esc(s.name)}</b> 포스의 채팅 화면이 <b>${ago(now - s.lastSeen)}째 꺼져 있어요.</b> 손님 메시지를 아무도 못 보고 있을 수 있습니다.</div>`).join('');
+    const ranked = d.stores.filter((s) => s.avgWait != null).sort((a, b) => a.avgWait - b.avgWait);
+    const rest = d.stores.filter((s) => s.avgWait == null).sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name, 'ko'));
+    const max = Math.max(1, ...ranked.map((s) => s.avgWait));
+    const medal = ['🥇', '🥈', '🥉'];
+    const pos = (s) => s.online ? '<span class="pos on">● 켜짐</span>'
+      : !s.lastSeen ? '<span class="pos none">아직 안 켬</span>'
+      : now - s.lastSeen < HOUR12 ? `<span class="pos off">● 꺼짐 ${ago(now - s.lastSeen)}</span>`
+      : `<span class="pos none">꺼짐 · ${ago(now - s.lastSeen)} 전</span>`;
+    const row = (s, i) => `<tr class="${isOff(s, now) ? 'bad' : ''}">
+      <td class="rk">${i == null ? '–' : (medal[i] || i + 1)}</td>
+      <td class="nm"><a href="${esc(s.urlBase)}/admin/stats" target="_blank">${esc(s.name)}</a></td>
+      <td>${pos(s)}</td>
+      <td class="n">${s.requests}</td>
+      <td>${s.avgWait == null ? '<span class="muted">답장 기록 없음</span>' : `<div class="hbar"><i style="width:${Math.round(s.avgWait / max * 200)}px"></i><b>${fmtDur(s.avgWait)}</b></div>`}</td>
+      <td class="n ${s.over3 >= 3 ? 'warnnum' : ''}">${s.over3}</td>
+      <td class="n">${s.requests ? Math.round(s.auto / s.requests * 100) + '%' : '–'}</td>
+      <td class="n ${s.waitingNow ? 'warnnum' : ''}">${s.waitingNow}</td></tr>`;
+    $('rank').innerHTML = ranked.map((s, i) => row(s, i)).join('') + rest.map((s) => row(s, null)).join('');
+  }
+  document.querySelectorAll('#period button').forEach((b) => {
+    b.onclick = () => { period = b.dataset.p; document.querySelectorAll('#period button').forEach((x) => x.classList.toggle('on', x === b)); loadOverview(); };
+  });
+  loadOverview();
+  setInterval(loadOverview, 30000);
 </script>
 </body>
 </html>
