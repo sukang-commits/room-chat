@@ -651,7 +651,9 @@ app.post('/hq/stores', hqAuth, (req, res) => {
   const name = String(b.name || '').trim().slice(0, 40);
   const password = String(b.password || '').trim().slice(0, 60);
   const roomNames = Array.isArray(b.roomNames) ? b.roomNames.map((x) => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 500) : null;
-  const roomCount = Math.max(1, Math.min(500, parseInt(b.roomCount, 10) || 0));
+  // 방 개수는 보냈을 때만 바꿈 (이름·비밀번호만 바꿀 때 방 개수가 1개로 줄어들던 문제 수정)
+  const rcIn = parseInt(b.roomCount, 10);
+  const roomCount = Number.isFinite(rcIn) && rcIn > 0 ? Math.min(500, rcIn) : 0;
   if (id === 'main') {   // 기본 매장: 이름·비밀번호·방 개수 변경 (주소는 그대로, 대화·설정 유지)
     const m = registry.main || {};
     if (name) m.name = name;
