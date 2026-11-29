@@ -131,7 +131,7 @@
   </aside>
 
   <section class="panel">
-    <div class="placeholder" id="placeholder"><span class="big">🛎️</span>왼쪽에서 방을 선택하세요.<br>손님이 메시지를 보내면 화면 전체에 빨간 알림이 뜹니다.<br><span style="font-size:14px">소리는 기본 무음이며 위쪽 버튼으로 켤 수 있습니다.</span></div>
+    <div class="placeholder" id="placeholder"><span class="big">🛎️</span>왼쪽에서 방을 선택하세요.<br>손님이 메시지를 보내면 화면 전체에 빨간 알림이 뜹니다.<br><span style="font-size:14px">소리는 기본 무음이며 위쪽 버튼으로 켤 수 있습니다.</span><span style="font-size:13px;margin-top:10px">채팅방 대화는 하루가 지나면 자동으로 지워집니다.<br>지난 대화는 ☰ 메뉴 → 대화 기록에서 볼 수 있습니다.</span></div>
     <div class="chat" id="chat" hidden>
       <header class="chat-header">
         <button class="back" id="back" aria-label="목록으로">‹</button>
@@ -174,6 +174,7 @@
   let current = null;      // 선택된 방 id
   let password = null;
   let OBSERVER = false;
+  let READ_WAIT = false;   // 답장 대기 시간·다시 알림·처리 완료 (본사에서 매장별로 켬)
   let pending = [];        // 아직 확인 안 한 알림 메시지들
 
   const $ = (id) => document.getElementById(id);
@@ -288,6 +289,7 @@
     return Math.floor(min / 60) + '시간 ' + (min % 60) + '분';
   };
   function waitChip(r, now) {
+    if (!READ_WAIT) return '';
     if (r.waitingSince) {
       const ms = now - r.waitingSince, min = Math.floor(ms / 60000), late = ms >= OVERDUE_MS;
       const label = min < 1 ? '방금 옴' : min >= 60 ? '1시간 넘게' : min + '분째';
@@ -299,13 +301,13 @@
     if (r.last.from === 'guest' && r.handledAt >= r.last.at) return '<span class="wait ok">✓ 처리 완료</span>';
     return '';
   }
-  function updateDoneBtn() { const r = current && rooms.find((x) => x.id === current); $('doneBtn').hidden = !(r && r.waitingSince); }
+  function updateDoneBtn() { const r = current && rooms.find((x) => x.id === current); $('doneBtn').hidden = !(READ_WAIT && r && r.waitingSince); }
   $('doneBtn').onclick = () => { if (current) socket.emit('staff:dismiss', { room: current }); };
   // 3분 넘게 답장이 없는 방: 대기 한 번에 한 번만 다시 알림 (답장 쓰는 중이면 건너뜀)
   let realerted = null;
   const raKey = () => 'bultoon.realerted.' + (STORE.id || 'main');
   function checkOverdue() {
-    if (!$alert.hidden || !rooms.length) return;
+    if (!READ_WAIT || !$alert.hidden || !rooms.length) return;
     if (!realerted) { try { realerted = JSON.parse(localStorage.getItem(raKey()) || '{}'); } catch (e) { realerted = {}; } }
     const now = Date.now();
     const due = rooms.filter((r) => r.waitingSince && now - r.waitingSince >= OVERDUE_MS && realerted[r.id] !== r.waitingSince
@@ -326,7 +328,7 @@
     const q = $('search').value.trim();
     const now = Date.now();
     // 답장 기다리는 방(오래 기다린 순) -> 안 읽은 방 -> 최근 대화 순
-    const rank = (r) => (r.waitingSince ? 0 : r.unread ? 1 : 2);
+    const rank = (r) => (READ_WAIT && r.waitingSince ? 0 : r.unread ? 1 : 2);
     const sorted = [...rooms].sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.waitingSince - b.waitingSince : 0)
       || ((b.last && b.last.at) || 0) - ((a.last && a.last.at) || 0) || Number(a.id) - Number(b.id));
     rooms.forEach((r) => { total += r.unread; });
@@ -347,7 +349,7 @@
       div.onclick = () => open(r.id);
       $rooms.appendChild(div);
     });
-    const waiting = rooms.filter((r) => r.waitingSince);
+    const waiting = READ_WAIT ? rooms.filter((r) => r.waitingSince) : [];
     if (waiting.length) {
       const oldestMin = Math.floor((now - Math.min(...waiting.map((r) => r.waitingSince))) / 60000);
       $('waitbar').innerHTML = `⏱ 답장을 기다리는 방 <b>${waiting.length}곳</b>` + (oldestMin >= 1 ? ` · 가장 오래 기다린 방 <b>${oldestMin >= 60 ? '1시간 넘게' : oldestMin + '분째'}</b>` : '');
@@ -402,7 +404,7 @@
   // 답장을 치는 동안 손님 화면에 "직원이 답장 쓰는 중…" (2초에 한 번만 알림)
   let typingSentAt = 0;
   $input.addEventListener('input', () => {
-    if (!current || !$input.value.trim()) return;
+    if (!READ_WAIT || !current || !$input.value.trim()) return;
     const now = Date.now();
     if (now - typingSentAt > 2000) { typingSentAt = now; socket.emit('staff:typing', { room: current }); }
   });
@@ -414,6 +416,8 @@
     const cfg = await (await fetch(BASE + '/admin/config')).json();
     password = cfg.password;
     OBSERVER = !!cfg.observer;   // 본사 비밀번호로 둘러보는 중이면 '포스 켜짐'으로 세지 않음
+    READ_WAIT = !!cfg.readWait;
+    if (rooms.length) renderRooms();
     STORE = cfg.store || STORE; showStoreName(STORE);
     QUICK = cfg.staffReplies || [];
     renderQuick();
@@ -449,6 +453,11 @@
     else showAlert(m);
   });
   socket.on('cleared', ({ room }) => { messages[room] = []; if (room === current) renderChat(); });
+  // 하루 지난 대화는 서버가 지움 (대화 기록 메뉴에는 남음)
+  socket.on('pruned', ({ rooms: list, before }) => {
+    (list || []).forEach((id) => { messages[id] = (messages[id] || []).filter((m) => m.at >= before); });
+    if (current && (list || []).includes(current)) renderChat();
+  });
   socket.on('settings', () => loadConfig().catch(() => {}));
   socket.on('reset', () => { messages = {}; pending = []; $alert.hidden = true; stopRinging(); if (current) renderChat(); });
 

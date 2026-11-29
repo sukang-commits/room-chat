@@ -25,6 +25,11 @@ const STORES_FILE = path.join(DATA_DIR, 'stores.json');                // 추가
 const KST_OFFSET = 9 * 3600000;
 const BUILD_ID = (process.env.RENDER_GIT_COMMIT || '').slice(0, 10) || String(Date.now());   // 배포 버전. 바뀌면 열려 있는 화면이 스스로 새로고침
 
+// ---------- 채팅방 대화 자동 정리 ----------
+// 채팅방(손님·직원 화면)에 보이는 대화는 이 시간이 지나면 지움. 대화 기록·통계(stats.jsonl)는 지우지 않음
+const CHAT_KEEP_MS = Math.max(0.001, parseFloat(process.env.CHAT_KEEP_HOURS || '24')) * 3600000;
+const PRUNE_TICK = parseInt(process.env.PRUNE_TICK_MS || String(5 * 60000), 10);
+
 // ---------- 포스(직원 화면) 접속 상태 ----------
 // 매장마다 직원 화면이 몇 개 켜져 있는지 셈. 매장 정보를 다시 읽어도(본사에서 이름 변경 등) 유지되게 매장 밖에 둠
 const OFFLINE_GRACE = parseInt(process.env.OFFLINE_GRACE_MS || '60000', 10);   // 꺼지고 이만큼 지나야 '꺼짐' (재시작·잠깐 끊김은 무시)
@@ -86,6 +91,8 @@ function createStore(id, cfg) {
 
   const S = { id, key, isMain, dir, uploadDir, uploadUrl, urlBase, name: cfg.name || (isMain ? '벌툰' : id), password: cfg.password || '' };
   S.rooms = makeRooms(cfg.roomCount, cfg.roomNames);
+  // 읽음 표시·답장 대기·포스 꺼짐 안내: 본사에서 매장별로 켬 (처음엔 기본 매장=상동점만 켜짐)
+  S.readWait = cfg.readWait !== undefined ? !!cfg.readWait : isMain;
   S.roomById = Object.fromEntries(S.rooms.map((r) => [r.id, r]));
 
   // ---------- 방 비밀 코드 (QR 주소 /r/1-a8f3k2c1 의 뒷부분). 바뀌면 인쇄한 QR이 전부 무효 ----------
@@ -112,6 +119,17 @@ function createStore(id, cfg) {
   let saveTimer = null;
   S.save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(DATA_FILE, JSON.stringify(S.data)); }, 300); };
   S.history = (roomId) => S.data.messages[roomId] || [];
+  // 채팅방 대화 중 cutoff 보다 오래된 것 지우기 (통계·대화 기록 파일은 그대로). 바뀐 방 목록을 돌려줌
+  S.pruneOld = (cutoff) => {
+    const changed = [];
+    for (const [roomId, list] of Object.entries(S.data.messages)) {
+      if (!list.length || list[0].at >= cutoff) continue;   // 시간 순서로 쌓이므로 맨 앞만 보면 됨
+      S.data.messages[roomId] = list.filter((m) => m.at >= cutoff);
+      changed.push(roomId);
+    }
+    if (changed.length) S.save();
+    return changed;
+  };
 
   // ---------- 통계용 기록 (stats.jsonl): 대화를 비워도 남음 ----------
   const STATS_FILE = path.join(dir, 'stats.jsonl');
@@ -392,7 +410,7 @@ function createStore(id, cfg) {
     const today = new Date(Date.now() + KST_OFFSET).toISOString().slice(0, 10);
     const todayCount = S.statsLog.filter((r) => r.from === 'guest' && new Date(r.at + KST_OFFSET).toISOString().slice(0, 10) === today).length;
     const unread = S.allSummaries().reduce((n, r) => n + r.unread, 0);
-    return { id, key, name: S.name, isMain, roomCount: S.rooms.length, roomNames: S.rooms.map((r) => r.name), urlBase, todayCount, unread, total: S.statsLog.filter((r) => r.from === 'guest').length, online: S.staffConnected(), lastSeen: S.lastSeen() };
+    return { id, key, name: S.name, isMain, roomCount: S.rooms.length, roomNames: S.rooms.map((r) => r.name), urlBase, todayCount, unread, total: S.statsLog.filter((r) => r.from === 'guest').length, online: S.staffConnected(), lastSeen: S.lastSeen(), readWait: S.readWait };
   };
   return S;
 }
@@ -429,7 +447,7 @@ const stores = {};        // 매장 아이디 -> 매장
 const storesByKey = {};   // 주소 코드 -> 매장
 function mainConfig() {
   const m = registry.main || {};
-  return { name: m.name || process.env.STORE_NAME || '벌툰', password: m.password || ADMIN_PASSWORD, roomCount: m.roomCount || ROOM_COUNT, roomNames: m.roomNames || (m.roomCount ? null : ROOM_NAMES) };
+  return { name: m.name || process.env.STORE_NAME || '벌툰', password: m.password || ADMIN_PASSWORD, roomCount: m.roomCount || ROOM_COUNT, roomNames: m.roomNames || (m.roomCount ? null : ROOM_NAMES), readWait: m.readWait };
 }
 stores.main = createStore('main', mainConfig());
 let registryChanged = false;
@@ -532,6 +550,7 @@ storeRouter.get('/api/guest-config', (req, res) => {
     store: { id: st.id, name: st.name },
     buttons: menu.requests,
     faq: roomId ? menu.faq : [],
+    readWait: st.readWait,
     event: st.settings.event && st.settings.event.on && (st.settings.event.text || st.settings.event.title) ? st.settings.event : null,
     kakao: st.settings.kakao && st.settings.kakao.on && st.settings.kakao.link ? st.settings.kakao : null,
     warning: st.settings.warning && st.settings.warning.on && st.settings.warning.text ? st.settings.warning.text : '',
@@ -547,7 +566,7 @@ storeRouter.get('/admin/log', adminAuth, (req, res) => res.sendFile(pub('log.htm
 storeRouter.get('/admin/settings', adminAuth, (req, res) => res.sendFile(pub('settings.html')));
 storeRouter.get('/admin/config', adminAuth, (req, res) => {
   const st = req.store;
-  res.json({ store: { id: st.id, key: st.key, name: st.name }, base: st.urlBase, password: st.password, observer: basicPassword(req) !== st.password, rooms: st.rooms.map((r) => ({ ...r, slug: st.roomSlug(r.id) })), baseUrl: baseUrl(req), guestBase: `${baseUrl(req)}${st.urlBase}`, staffReplies: st.settings.staffReplies });
+  res.json({ store: { id: st.id, key: st.key, name: st.name }, base: st.urlBase, password: st.password, observer: basicPassword(req) !== st.password, readWait: st.readWait, chatKeepHours: CHAT_KEEP_MS / 3600000, rooms: st.rooms.map((r) => ({ ...r, slug: st.roomSlug(r.id) })), baseUrl: baseUrl(req), guestBase: `${baseUrl(req)}${st.urlBase}`, staffReplies: st.settings.staffReplies });
 });
 // 기록 전체 삭제 (대화 + 통계). 통계 페이지의 버튼에서 호출
 storeRouter.post('/admin/reset', adminAuth, (req, res) => {
@@ -647,12 +666,26 @@ app.post('/hq/stores', hqAuth, (req, res) => {
   const existing = stores[id];
   if (!existing && password.length < 4) return res.status(400).json({ error: '비밀번호는 4자 이상이어야 합니다.' });
   if (!existing && !roomNames && !roomCount) return res.status(400).json({ error: '방 개수를 입력하세요.' });
-  const cfg = { key: existing ? existing.key : newKey(), name, password: password || (existing ? existing.password : ''), roomCount: roomNames ? undefined : (roomCount || (existing ? existing.rooms.length : 1)), roomNames: roomNames || (existing && !roomCount ? (registry[id] || {}).roomNames : null) || null };
+  const cfg = { key: existing ? existing.key : newKey(), readWait: existing ? existing.readWait : undefined, name, password: password || (existing ? existing.password : ''), roomCount: roomNames ? undefined : (roomCount || (existing ? existing.rooms.length : 1)), roomNames: roomNames || (existing && !roomCount ? (registry[id] || {}).roomNames : null) || null };
   registry[id] = cfg;
   saveRegistry();
   stores[id] = createStore(id, cfg);   // 방 목록·비밀번호가 바뀌면 다시 읽음 (대화·설정 파일은 그대로)
   storesByKey[cfg.key] = stores[id];
   res.json({ ok: true, store: stores[id].summary(), created: !existing });
+});
+// 새 기능(읽음 표시·답장 대기·포스 꺼짐 안내) 매장별로 켜고 끄기. 열려 있는 화면은 바로 바뀜
+app.post('/hq/stores/:id/features', hqAuth, (req, res) => {
+  const id = req.params.id;
+  const st = stores[id];
+  if (!st) return res.status(400).json({ error: '없는 매장입니다.' });
+  const on = !!(req.body || {}).readWait;
+  registry[id] = registry[id] || {};
+  registry[id].readWait = on;
+  saveRegistry();
+  st.readWait = on;
+  io.to(`guests:${id}`).emit('settings');
+  io.to(`staff:${id}`).emit('settings');
+  res.json({ ok: true, store: st.summary() });
 });
 // 주소 코드 새로 만들기 (주소가 새어 나갔을 때). 그 매장의 QR·포스 설정은 다시 해야 함
 app.post('/hq/stores/:id/newkey', hqAuth, (req, res) => {
@@ -697,7 +730,7 @@ io.on('connection', (socket) => {
     if (!room) return cb && cb({ error: '잘못된 주소입니다. QR을 다시 찍어 주세요.' });
     socket.data.role = 'guest'; socket.data.store = st.id; socket.data.room = room;
     socket.join(`room:${st.id}:${room}`); socket.join(`guests:${st.id}`);
-    cb && cb({ store: { id: st.id, name: st.name }, room: st.roomById[room], messages: st.history(room), version: BUILD_ID, readAt: st.data.lastRead[room] || 0, staffOnline: st.staffOnline() });
+    cb && cb({ store: { id: st.id, name: st.name }, room: st.roomById[room], messages: st.history(room), version: BUILD_ID, readAt: st.data.lastRead[room] || 0, staffOnline: st.staffOnline(), readWait: st.readWait });
   });
 
   // 손님 메시지
@@ -830,6 +863,20 @@ setInterval(() => {
   for (const id of Object.keys(stores)) { if (staffConn[id] > 0) presenceSeen[id] = now; broadcastPresence(id); }
 }, PRESENCE_TICK);
 setInterval(savePresence, 60000);
+
+// 채팅방 대화 자동 정리: 하루 지난 메시지를 손님·직원 화면에서 지움 (대화 기록·통계는 남음)
+function pruneChats() {
+  const cutoff = Date.now() - CHAT_KEEP_MS;
+  for (const st of Object.values(stores)) {
+    const changed = st.pruneOld(cutoff);
+    if (!changed.length) continue;
+    changed.forEach((room) => io.to(`room:${st.id}:${room}`).emit('pruned', { before: cutoff }));
+    io.to(`staff:${st.id}`).emit('pruned', { rooms: changed, before: cutoff });
+    io.to(`staff:${st.id}`).emit('rooms', st.allSummaries());
+  }
+}
+pruneChats();
+setInterval(pruneChats, PRUNE_TICK);
 
 server.listen(PORT, () => {
   console.log(`방 채팅 서버 실행 중: http://localhost:${PORT} (버전 ${BUILD_ID})`);

@@ -137,6 +137,8 @@
   const STORE = pathMatch[1] || 'main';
   const BASE = pathMatch[1] ? '/s/' + pathMatch[1] : '';
   const roomId = pathMatch[2] || '';
+  let READ_WAIT = false;     // 읽음 표시·답장 쓰는 중·포스 꺼짐 안내 (본사에서 매장별로 켬)
+  let joined = false;
 
   const $ = (id) => document.getElementById(id);
   const $msgs = $('messages');
@@ -244,7 +246,9 @@
   // 빠른 버튼과 안내 내용은 서버 설정에서 가져옴 (관리 화면에서 수정 가능). 방 코드를 보내면 방 묶음별 답이 옴
   async function loadButtons() {
     try {
-      const { buttons, faq, event, kakao, warning } = await (await fetch(BASE + '/api/guest-config?room=' + encodeURIComponent(roomId))).json();
+      const { buttons, faq, event, kakao, warning, readWait } = await (await fetch(BASE + '/api/guest-config?room=' + encodeURIComponent(roomId))).json();
+      READ_WAIT = !!readWait;
+      if (joined) { setStatus(); updateReceipt(); }
       renderEvent(event); renderFaq(faq); renderKakao(kakao); renderWarning(warning);
       infoHasContent = !!(event || (faq && faq.length) || kakao);
       $('tabs').hidden = !infoHasContent;
@@ -319,6 +323,7 @@
   // 마지막 손님 메시지 아래: 직원이 보기 전엔 "전송됨", 보면 "✓ 직원이 확인했어요" (답장이 오면 사라짐)
   function updateReceipt() {
     $rcpt.remove();
+    if (!READ_WAIT) return;
     const lastGuest = [...msgList].reverse().find((m) => m.from === 'guest');
     if (!lastGuest || lastGuest.auto || !lastGuest._el) return;
     if (msgList.slice(msgList.indexOf(lastGuest) + 1).some((m) => m.from === 'staff' || m.from === 'auto')) return;
@@ -328,6 +333,7 @@
     lastGuest._el.after($rcpt);
   }
   function showTyping() {
+    if (!READ_WAIT) return;
     clearTimeout(typingTimer);
     $msgs.appendChild($typing);
     $msgs.scrollTop = $msgs.scrollHeight;
@@ -335,9 +341,10 @@
   }
   function hideTyping() { clearTimeout(typingTimer); $typing.remove(); }
   function setStatus() {
-    $dot.className = 'dot ' + (staffOnline ? 'on' : 'off');
-    $('status').textContent = staffOnline ? '직원이 바로 확인합니다' : '답장이 늦을 수 있어요';
-    $('offnote').hidden = staffOnline;
+    const online = !READ_WAIT || staffOnline;
+    $dot.className = 'dot ' + (online ? 'on' : 'off');
+    $('status').textContent = online ? '직원이 바로 확인합니다' : '답장이 늦을 수 있어요';
+    $('offnote').hidden = online;
   }
   function clearMessages() {
     msgList = []; hideTyping(); $rcpt.remove();
@@ -380,13 +387,15 @@
       document.title = storeName + ' 채팅';
       readAt = res.readAt || 0;
       staffOnline = res.staffOnline !== false;
+      READ_WAIT = !!res.readWait;
+      joined = true;
       setStatus();
       clearMessages();
       $empty.style.display = res.messages.length ? 'none' : '';
       res.messages.forEach(render);
     });
   });
-  socket.on('disconnect', () => { $dot.className = 'dot'; $('status').textContent = '연결이 끊겼습니다. 다시 연결하는 중…'; $('offnote').hidden = true; hideTyping(); });
+  socket.on('disconnect', () => { joined = false; $dot.className = 'dot'; $('status').textContent = '연결이 끊겼습니다. 다시 연결하는 중…'; $('offnote').hidden = true; hideTyping(); });
   socket.on('read', ({ at }) => { readAt = at || Date.now(); updateReceipt(); });
   socket.on('typing', showTyping);
   socket.on('presence', ({ online }) => { staffOnline = !!online; if (socket.connected) setStatus(); });
@@ -396,6 +405,13 @@
     if (tab === 'info' && m.from === 'staff') { unseenStaff++; const c = $('chatCnt'); c.textContent = unseenStaff; c.hidden = false; }
   });
   socket.on('cleared', () => { clearMessages(); $empty.style.display = ''; });
+  // 하루 지난 대화는 서버가 지움 -> 화면에서도 지움
+  socket.on('pruned', ({ before }) => {
+    msgList.filter((m) => m.at < before).forEach((m) => m._el && m._el.remove());
+    msgList = msgList.filter((m) => m.at >= before);
+    updateReceipt();
+    if (!msgList.length) $empty.style.display = '';
+  });
   socket.on('settings', loadButtons);
 
   function send(text, quick, noAuto) {

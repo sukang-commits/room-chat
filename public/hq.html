@@ -27,6 +27,10 @@
   .login .copyrow { display: flex; align-items: center; gap: 8px; margin: 8px 0 6px; }
   .login .copied { font-size: 12px; color: #15803d; }
   .store-card .edit { display: flex; gap: 6px; flex-wrap: wrap; }
+  .feat { display: flex; align-items: center; gap: 8px; font-size: 13px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px 7px 12px; }
+  .feat span { flex: 1; line-height: 1.4; }
+  .feat b { color: var(--muted); white-space: nowrap; }
+  .feat.on { background: #f0fdf4; border-color: #bbf7d0; } .feat.on b { color: #15803d; }
   .store-card .edit button { font-size: 13px; }
   form.add { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   form.add label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
@@ -103,6 +107,7 @@
       <div class="card store-card" data-id="${esc(s.id)}">
         <h2>${esc(s.name)} ${s.isMain ? '<span class="main-tag">기본 매장</span>' : ''}<small>${esc(s.id)} · 방 ${s.roomCount}개</small></h2>
         <div class="nums"><span class="${s.unread ? 'hot' : ''}"><b>${s.unread}</b>안 읽음</span><span><b>${s.todayCount}</b>오늘 요청</span><span><b>${s.total}</b>누적</span></div>
+        <div class="feat ${s.readWait ? 'on' : ''}"><span>읽음 표시 · 답장 대기 · 포스 꺼짐 안내</span><b>${s.readWait ? '● 켜짐' : '꺼짐'}</b><button type="button" class="btn btn-sm" data-act="feat">${s.readWait ? '끄기' : '켜기'}</button></div>
         <div class="links">
           <a href="${esc(s.urlBase)}/admin" target="_blank">직원 화면</a>
           <a href="${esc(s.urlBase)}/admin/settings" target="_blank">설정</a>
@@ -129,6 +134,11 @@
           const text = `[${st.name} 벌툰 채팅]\n직원 주소: ${d.baseUrl + st.urlBase}/admin\n직원 비밀번호: ${st.password}\n포스 프로그램 서버 주소: ${d.baseUrl + st.urlBase}`;
           try { await navigator.clipboard.writeText(text); } catch (e) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
           const c = card.querySelector('.copied'); c.textContent = '복사됐습니다. 카톡에 붙여 넣으세요.'; setTimeout(() => { c.textContent = ''; }, 3000); return;
+        }
+        if (act === 'feat') {
+          const r = await fetch('/hq/stores/' + id + '/features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ readWait: !st.readWait }) });
+          if (!r.ok) alert((await r.json()).error || '실패');
+          return load();
         }
         if (act === 'rename') { const name = prompt('새 매장 이름', st.name); if (!name) return; body = { id, name }; }
         if (act === 'pw') { const password = prompt('새 직원 비밀번호 (4자 이상)'); if (!password) return; body = { id, name: st.name, password }; }
