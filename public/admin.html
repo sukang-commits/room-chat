@@ -64,6 +64,9 @@
   .panel .chat-header .done { border: 1px solid #86efac; background: #f0fdf4; color: #15803d; border-radius: 10px; padding: 8px 12px; font-size: 14px; font-weight: 700; min-height: 40px; white-space: nowrap; flex-shrink: 0; }
   .panel .chat-header .clear { white-space: nowrap; flex-shrink: 0; }
   .panel .chat-header .clear .short { display: none; }
+  .alert button.secondary { margin-top: 0; font-size: 20px; padding: 14px 36px; background: transparent; color: #fff; border: 2px solid rgba(255,255,255,.85); }
+  .alert .hint { word-break: keep-all; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); width: max-content; background: #111827; color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 15px; font-weight: 700; z-index: 120; box-shadow: 0 10px 30px rgba(0,0,0,.25); max-width: 92vw; text-align: center; word-break: keep-all; }
   .alert .done { margin-top: 0; font-size: 17px; font-weight: 700; padding: 12px 22px; background: transparent; color: #fff; border: 2px solid rgba(255,255,255,.75); }
   .placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); font-size: 16px; text-align: center; line-height: 1.7; padding: 24px; }
   .placeholder .big { font-size: 44px; margin-bottom: 6px; }
@@ -149,15 +152,17 @@
   </section>
 </div>
 
+<div class="toast" id="toast" hidden></div>
 <!-- 전체화면 알림 -->
 <div class="alert" id="alert" hidden>
   <div class="label" id="alertLabel">🔔 손님 메시지</div>
   <div class="room-big" id="alertRoom"></div>
   <div class="text" id="alertText"></div>
   <div class="more" id="alertMore"></div>
+  <button id="alertGo" hidden>🏃 바로 갈게요</button>
   <button id="alertOpen">확인하고 열기</button>
   <button id="alertDone" class="done" hidden>✓ 처리 완료 · 답장 안 해도 돼요</button>
-  <div class="hint">아무 곳이나 눌러도 열립니다</div>
+  <div class="hint" id="alertHint">아무 곳이나 눌러도 열립니다</div>
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -245,6 +250,13 @@
   // ---------- 전체화면 알림 ----------
   function showAlert(m) {
     pending.push(m);
+    renderAlert(m);
+    $alert.hidden = false;
+    startRinging();
+    if (window.bultoonDesktop) window.bultoonDesktop.alert();   // 포스용 프로그램: 창을 맨 위로
+    else if (!m.test) systemNotify(m);
+  }
+  function renderAlert(m) {
     const r = rooms.find((x) => x.id === m.room);
     $('alertLabel').textContent = m.overdue ? '⏱ 답장을 기다리고 있어요' : '🔔 손님 메시지';
     $('alertRoom').textContent = r ? r.name : m.room + '번방';
@@ -254,11 +266,29 @@
     $('alertMore').textContent = m.overdue ? [`${fmtDur(Date.now() - m.since)}째 답장 없음`, othersText].filter(Boolean).join(' · ') : othersText;
     $('alertOpen').textContent = m.overdue ? '열어서 답장하기' : '확인하고 열기';
     $('alertDone').hidden = !m.overdue;
-    $alert.hidden = false;
-    startRinging();
-    if (window.bultoonDesktop) window.bultoonDesktop.alert();   // 포스용 프로그램: 창을 맨 위로
-    else if (!m.test) systemNotify(m);
+    // 바로 갈게요: 스위치 켠 매장에서만 (알림 테스트에는 안 보임)
+    const go = READ_WAIT && !m.test;
+    $('alertGo').hidden = !go;
+    $('alertOpen').classList.toggle('secondary', go);
+    $('alertHint').textContent = go ? '"바로 갈게요"는 손님에게 "바로 가겠습니다"를 보냅니다. 다른 곳을 누르면 방이 열립니다.' : '아무 곳이나 눌러도 열립니다';
   }
+  // "바로 갈게요": 손님에게 "바로 가겠습니다"를 보내고(응답으로 기록) 방은 열지 않고 알림만 닫음
+  const GO_TEXT = '바로 가겠습니다';
+  function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { el.hidden = true; }, 3500); }
+  $('alertGo').onclick = (e) => {
+    e.stopPropagation();
+    const m = pending[pending.length - 1];
+    if (!m) return;
+    socket.emit('staff:message', { room: m.room, text: GO_TEXT });
+    socket.emit('staff:read', { room: m.room });
+    const r = rooms.find((x) => x.id === m.room);
+    toast(`✓ ${r ? r.name : m.room + '번방'}에 "${GO_TEXT}"를 보냈어요`);
+    pending = pending.filter((p) => p.room !== m.room);
+    if (pending.length) { renderAlert(pending[pending.length - 1]); return; }   // 다른 방도 기다리면 그 방 알림을 이어서 보여 줌
+    $alert.hidden = true;
+    stopRinging();
+    if (window.bultoonDesktop) window.bultoonDesktop.ack();
+  };
   function acknowledge(roomId) {
     const last = pending[pending.length - 1];
     const target = roomId || (last && last.room);
