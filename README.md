@@ -111,6 +111,7 @@ Railway를 쓰려면 railway.app > New Project > Deploy from GitHub repo 에서 
 
 - 설치 파일: https://github.com/sukang-commits/room-chat/releases/tag/desktop-latest (`bultoon-chat-setup-x.x.x.exe`)
 - 처음 켤 때 서버 주소와 직원 비밀번호를 한 번 입력하면 됩니다. 자세한 내용은 `desktop/README.md`.
+- 서버 주소에 `/admin`까지 넣은 예전 설정(…/admin/admin)이나 손님 QR 주소를 넣은 경우도 서버가 바른 직원 화면으로 보내 줍니다.
 - `desktop/` 폴더가 바뀌어 GitHub에 올라가면 설치 파일이 자동으로 다시 빌드됩니다.
 
 ## 브라우저로만 쓸 때 알림 설정

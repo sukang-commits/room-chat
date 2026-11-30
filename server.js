@@ -560,6 +560,8 @@ storeRouter.get('/api/rooms', (req, res) => res.json(req.store.rooms));
 
 // 직원 페이지
 storeRouter.get('/admin', adminAuth, (req, res) => res.sendFile(pub('admin.html')));
+// 포스 프로그램 서버 주소에 /admin 이나 손님 QR 주소까지 넣은 경우(…/admin/admin, …/r/코드/admin) 바른 직원 화면으로 보냄
+storeRouter.get(/^\/(?:admin|r\/[^/]+)\/admin(?:\/.*)?$/, (req, res) => res.redirect(`${req.store.urlBase}/admin`));
 storeRouter.get('/admin/qr', adminAuth, (req, res) => res.sendFile(pub('qr.html')));
 storeRouter.get('/admin/stats', adminAuth, (req, res) => res.sendFile(pub('stats.html')));
 storeRouter.get('/admin/log', adminAuth, (req, res) => res.sendFile(pub('log.html')));
