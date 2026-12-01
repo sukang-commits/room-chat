@@ -37,6 +37,7 @@ const PRESENCE_TICK = parseInt(process.env.PRESENCE_TICK_MS || '10000', 10);
 const SERVER_START = Date.now();
 const PRESENCE_FILE = path.join(DATA_DIR, 'presence.json');
 const staffConn = {};       // 매장 아이디 -> 연결된 직원 화면 수
+const staffClients = {};    // 매장 아이디 -> { 소켓 아이디: '1.4.0' | '1.3 이하' | '브라우저' } (본사에서 버전 확인용)
 const presenceShown = {};   // 매장 아이디 -> 손님 화면에 마지막으로 알린 상태
 let presenceSeen = {};      // 매장 아이디 -> 직원 화면이 마지막으로 켜져 있던 시각 (재시작해도 남게 파일로 저장)
 try { presenceSeen = JSON.parse(fs.readFileSync(PRESENCE_FILE, 'utf8')) || {}; } catch (e) {}
@@ -635,6 +636,8 @@ storeRouter.get('/api/qr/:room.svg', adminAuth, (req, res) => {
 // 본사 페이지 (/hq): 매장 목록, 추가, 이름·방·비밀번호 변경
 // =====================================================================
 app.get('/hq', hqAuth, (req, res) => res.sendFile(pub('hq.html')));
+// 포스 프로그램 설치 파일 고정 주소 (버전이 바뀌어도 이 주소는 그대로)
+app.get('/download', (req, res) => res.redirect('https://github.com/sukang-commits/room-chat/releases/download/desktop-latest/bultoon-chat-setup.exe'));
 // 매장별 응대 현황 (오늘 / 최근 N일): 응답 시간 순위, 포스 접속 상태, 지금 답장 기다리는 방
 app.get('/hq/overview.json', hqAuth, (req, res) => {
   const now = Date.now();
@@ -643,7 +646,7 @@ app.get('/hq/overview.json', hqAuth, (req, res) => {
   const since = days ? now - days * 86400000 : kstDayStart(new Date(now + KST_OFFSET).toISOString().slice(0, 10));
   res.json({ now, since, period: days ? String(days) : 'today', stores: Object.values(stores).map((s) => {
     const rooms = s.allSummaries();
-    return { id: s.id, name: s.name, isMain: s.id === 'main', urlBase: s.urlBase, online: s.staffConnected(), lastSeen: s.lastSeen(), ...s.responseStats(since, now), waitingNow: rooms.filter((r) => r.waitingSince).length, unread: rooms.reduce((n, r) => n + r.unread, 0) };
+    return { id: s.id, name: s.name, isMain: s.id === 'main', urlBase: s.urlBase, online: s.staffConnected(), lastSeen: s.lastSeen(), clients: [...new Set(Object.values(staffClients[s.id] || {}))], ...s.responseStats(since, now), waitingNow: rooms.filter((r) => r.waitingSince).length, unread: rooms.reduce((n, r) => n + r.unread, 0) };
   }) });
 });
 app.get('/hq/stores.json', hqAuth, (req, res) => res.json({ baseUrl: baseUrl(req), stores: Object.values(stores).map((s) => ({ ...s.summary(), password: s.password })) }));
@@ -769,17 +772,20 @@ io.on('connection', (socket) => {
   });
 
   // 직원 입장: { store, password }
-  socket.on('staff:join', ({ store: sid, password, observer }, cb) => {
+  socket.on('staff:join', ({ store: sid, password, observer, client }, cb) => {
     const st = getStore(sid);
     const ip = String((socket.handshake.headers['x-forwarded-for'] || '').split(',')[0].trim() || socket.handshake.address || '');
     if (isBlocked(ip)) return cb && cb({ error: '비밀번호를 너무 많이 틀렸습니다. 10분 뒤에 다시 시도하세요.' });
     if (!st || (password !== st.password && !isMaster(password))) { noteFail(ip); return cb && cb({ error: '비밀번호가 틀렸습니다.' }); }
     noteOk(ip);
-    if (socket.data.counted && socket.data.store !== st.id) { staffLeft(socket.data.store); socket.data.counted = false; }
+    if (socket.data.counted && socket.data.store !== st.id) { staffLeft(socket.data.store, socket.id); socket.data.counted = false; }
     socket.data.role = 'staff'; socket.data.store = st.id;
     socket.join(`staff:${st.id}`);
     if (!socket.data.counted && !observer && password === st.password) {
       socket.data.counted = true;
+      const c = client && typeof client === 'object' ? client : {};
+      const ver = /^\d+\.\d+\.\d+$/.test(String(c.version || '')) ? String(c.version) : '';
+      (staffClients[st.id] = staffClients[st.id] || {})[socket.id] = c.desktop ? (ver || '1.3 이하') : '브라우저';
       staffConn[st.id] = (staffConn[st.id] || 0) + 1;
       presenceSeen[st.id] = Date.now();
       broadcastPresence(st.id);
@@ -834,7 +840,7 @@ io.on('connection', (socket) => {
     io.to(`staff:${st.id}`).emit('rooms', st.allSummaries());
   });
 
-  socket.on('disconnect', () => { if (socket.data.role === 'staff' && socket.data.counted) staffLeft(socket.data.store); });
+  socket.on('disconnect', () => { if (socket.data.role === 'staff' && socket.data.counted) staffLeft(socket.data.store, socket.id); });
 
   // 직원이 방 대화 비우기 (퇴실 처리)
   socket.on('staff:clear', ({ room }) => {
@@ -858,7 +864,8 @@ function broadcastPresence(storeId) {
   const online = st.staffOnline();
   if (presenceShown[storeId] !== online) { presenceShown[storeId] = online; io.to(`guests:${storeId}`).emit('presence', { online }); }
 }
-function staffLeft(storeId) {
+function staffLeft(storeId, socketId) {
+  if (staffClients[storeId] && socketId) delete staffClients[storeId][socketId];
   staffConn[storeId] = Math.max(0, (staffConn[storeId] || 0) - 1);
   if (!staffConn[storeId]) { presenceSeen[storeId] = Date.now(); savePresence(); }
 }

@@ -3,6 +3,7 @@
 // - 손님 메시지가 오면 창을 다른 프로그램(포스) 위로 강제로 올립니다
 // - 확인하면 다시 보통 창으로 돌아갑니다
 const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 
@@ -120,10 +121,37 @@ function backToNormal() {
   win.setAlwaysOnTop(false);
   win.flashFrame(false);
 }
-ipcMain.on('bultoon:alert', () => { bringToFront(); startReRaise(); });
+let lastAlertAt = 0;
+ipcMain.on('bultoon:alert', () => { lastAlertAt = Date.now(); bringToFront(); startReRaise(); });
 ipcMain.on('bultoon:ack', () => { stopReRaise(); backToNormal(); });
 ipcMain.on('bultoon:quit', () => { quitting = true; app.quit(); });
 ipcMain.on('bultoon:settings', () => openSettings());
+ipcMain.handle('app:version', () => app.getVersion());
+
+// ---------- 자동 업데이트 ----------
+// 켜지고 1분 뒤, 그다음 2시간마다 깃허브에 새 버전이 있는지 확인 -> 있으면 뒤에서 받아 두고
+// 빨간 알림이 없을 때(최근 2분 동안 알림 없음) 조용히 설치하고 다시 켬. 매장에서는 할 일 없음
+let updateReady = false;
+const updLog = (...a) => fs.appendFile(path.join(app.getPath('userData'), 'update.log'), new Date().toISOString() + ' ' + a.map(String).join(' ') + '\n', () => {});
+function installWhenQuiet() {
+  if (!updateReady) return;
+  if (alertActive || Date.now() - lastAlertAt < 2 * 60 * 1000) { setTimeout(installWhenQuiet, 60 * 1000); return; }
+  updLog('설치하고 다시 켭니다');
+  quitting = true;
+  autoUpdater.quitAndInstall(true, true);   // 조용히 설치 + 설치 뒤 다시 실행
+}
+function checkUpdate() { if (app.isPackaged) autoUpdater.checkForUpdates().catch((e) => updLog('확인 실패', e && e.message)); }
+function setupAutoUpdate() {
+  if (!app.isPackaged) return;   // 개발 중(설치 안 한 상태)에는 끔
+  autoUpdater.logger = { info: (m) => updLog(m), warn: (m) => updLog('주의', m), error: (m) => updLog('오류', m), debug: () => {} };
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-available', (i) => updLog('새 버전 발견', i && i.version));
+  autoUpdater.on('update-downloaded', (i) => { updLog('받기 완료', i && i.version); updateReady = true; installWhenQuiet(); });
+  autoUpdater.on('error', (e) => updLog('오류', e && e.message));
+  setTimeout(checkUpdate, 60 * 1000);
+  setInterval(checkUpdate, 2 * 60 * 60 * 1000);
+}
 
 // ---------- 설정 창 ----------
 function openSettings() {
@@ -146,12 +174,13 @@ ipcMain.handle('settings:save', (e, data) => {
 // ---------- 트레이 ----------
 function createTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 }));
-  tray.setToolTip('벌툰 채팅');
+  tray.setToolTip('벌툰 채팅 ' + app.getVersion());
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '열기', click: () => { if (win) { win.show(); win.focus(); } } },
     { label: '설정 (서버 주소/비밀번호)', click: openSettings },
     { label: '알림 테스트 (맨 위로 올리기)', click: () => { if (win) win.webContents.executeJavaScript("document.getElementById('testBtn').click()").catch(() => {}); } },
     { label: '화면 새로고침', click: () => loadAdmin() },
+    { label: `업데이트 확인 (지금 ${app.getVersion()})`, click: () => checkUpdate() },
     { type: 'separator' },
     { label: '종료', click: () => { quitting = true; app.quit(); } },
   ]));
@@ -160,6 +189,7 @@ function createTray() {
 
 app.whenReady().then(() => {
   createTray();
+  setupAutoUpdate();
   // 윈도우 로그인 시 자동 실행
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: true });
   if (!config.url) openSettings(); else createWindow();

@@ -109,7 +109,8 @@ Railway를 쓰려면 railway.app > New Project > Deploy from GitHub repo 에서 
 브라우저는 다른 프로그램 위로 창을 올릴 수 없으므로, 포스에서는 전용 프로그램을 쓰세요.
 손님 메시지가 오면 **창이 포스 프로그램 위로 튀어나오고**, 확인하면 다시 내려갑니다. 소리는 나지 않습니다.
 
-- 설치 파일: https://github.com/sukang-commits/room-chat/releases/tag/desktop-latest (`bultoon-chat-setup-x.x.x.exe`)
+- 설치 파일: https://room-chat-o19j.onrender.com/download (고정 주소) 또는 https://github.com/sukang-commits/room-chat/releases/tag/desktop-latest (`bultoon-chat-setup.exe`)
+- 1.4.0부터 새 버전이 나오면 프로그램이 스스로 업데이트합니다. 본사 화면 포스 칸에 매장별 프로그램 버전이 보입니다.
 - 처음 켤 때 서버 주소와 직원 비밀번호를 한 번 입력하면 됩니다. 자세한 내용은 `desktop/README.md`.
 - 서버 주소에 `/admin`까지 넣은 예전 설정(…/admin/admin)이나 손님 QR 주소를 넣은 경우도 서버가 바른 직원 화면으로 보내 줍니다.
 - `desktop/` 폴더가 바뀌어 GitHub에 올라가면 설치 파일이 자동으로 다시 빌드됩니다.

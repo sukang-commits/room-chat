@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('bultoonDesktop', {
   ack: () => ipcRenderer.send('bultoon:ack'),
   quit: () => ipcRenderer.send('bultoon:quit'),
   openSettings: () => ipcRenderer.send('bultoon:settings'),
+  getVersion: () => ipcRenderer.invoke('app:version'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (data) => ipcRenderer.invoke('settings:save', data),
 });

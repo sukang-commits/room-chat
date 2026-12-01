@@ -36,7 +36,10 @@ jobs:
           tag_name: desktop-latest
           name: 벌툰 채팅 포스용 프로그램 (최신)
           body: |
-            Windows 포스 PC용 설치 파일입니다. 아래 `bultoon-chat-setup-*.exe` 하나만 내려받아 실행하세요.
-            손님 메시지가 오면 창이 포스 프로그램 위로 올라옵니다.
-          files: desktop/dist/*.exe
+            Windows 포스 PC용 설치 파일입니다. 아래 `bultoon-chat-setup.exe` 하나만 내려받아 실행하세요.
+            손님 메시지가 오면 창이 포스 프로그램 위로 올라옵니다. 1.4.0부터는 새 버전이 나오면 프로그램이 스스로 업데이트합니다.
+            (`latest.yml`은 자동 업데이트용 파일이라 받을 필요 없습니다.)
+          files: |
+            desktop/dist/*.exe
+            desktop/dist/latest.yml
           prerelease: false
