@@ -37,7 +37,7 @@ const PRESENCE_TICK = parseInt(process.env.PRESENCE_TICK_MS || '10000', 10);
 const SERVER_START = Date.now();
 const PRESENCE_FILE = path.join(DATA_DIR, 'presence.json');
 const staffConn = {};       // 매장 아이디 -> 연결된 직원 화면 수
-const staffClients = {};    // 매장 아이디 -> { 소켓 아이디: '1.4.0' | '1.3 이하' | '브라우저' } (본사에서 버전 확인용)
+const staffClients = {};    // 매장 아이디 -> { 소켓 아이디: { kind: 'desktop'|'browser', version, name, device } } (본사에서 PC별 확인용)
 const presenceShown = {};   // 매장 아이디 -> 손님 화면에 마지막으로 알린 상태
 let presenceSeen = {};      // 매장 아이디 -> 직원 화면이 마지막으로 켜져 있던 시각 (재시작해도 남게 파일로 저장)
 try { presenceSeen = JSON.parse(fs.readFileSync(PRESENCE_FILE, 'utf8')) || {}; } catch (e) {}
@@ -646,7 +646,7 @@ app.get('/hq/overview.json', hqAuth, (req, res) => {
   const since = days ? now - days * 86400000 : kstDayStart(new Date(now + KST_OFFSET).toISOString().slice(0, 10));
   res.json({ now, since, period: days ? String(days) : 'today', stores: Object.values(stores).map((s) => {
     const rooms = s.allSummaries();
-    return { id: s.id, name: s.name, isMain: s.id === 'main', urlBase: s.urlBase, online: s.staffConnected(), lastSeen: s.lastSeen(), clients: [...new Set(Object.values(staffClients[s.id] || {}))], ...s.responseStats(since, now), waitingNow: rooms.filter((r) => r.waitingSince).length, unread: rooms.reduce((n, r) => n + r.unread, 0) };
+    return { id: s.id, name: s.name, isMain: s.id === 'main', urlBase: s.urlBase, online: s.staffConnected(), lastSeen: s.lastSeen(), clients: Object.values(staffClients[s.id] || {}).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'desktop' ? -1 : 1)), ...s.responseStats(since, now), waitingNow: rooms.filter((r) => r.waitingSince).length, unread: rooms.reduce((n, r) => n + r.unread, 0) };
   }) });
 });
 app.get('/hq/stores.json', hqAuth, (req, res) => res.json({ baseUrl: baseUrl(req), stores: Object.values(stores).map((s) => ({ ...s.summary(), password: s.password })) }));
@@ -785,7 +785,10 @@ io.on('connection', (socket) => {
       socket.data.counted = true;
       const c = client && typeof client === 'object' ? client : {};
       const ver = /^\d+\.\d+\.\d+$/.test(String(c.version || '')) ? String(c.version) : '';
-      (staffClients[st.id] = staffClients[st.id] || {})[socket.id] = c.desktop ? (ver || '1.3 이하') : '브라우저';
+      const name = String(c.pcName || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 30);
+      (staffClients[st.id] = staffClients[st.id] || {})[socket.id] = c.desktop
+        ? { kind: 'desktop', version: ver || '1.3 이하', name }
+        : { kind: 'browser', device: c.device === '휴대폰' ? '휴대폰' : 'PC' };
       staffConn[st.id] = (staffConn[st.id] || 0) + 1;
       presenceSeen[st.id] = Date.now();
       broadcastPresence(st.id);

@@ -17,7 +17,10 @@
   <div class="hint">본사에서 받은 직원 주소를 그대로 붙여 넣으면 됩니다. 끝의 /admin 은 자동으로 정리합니다. (예: https://room-chat-o19j.onrender.com/s/k3m9q2x7wd)</div>
   <div class="preview" id="preview"></div>
   <label>직원 비밀번호</label>
-  <input id="password" type="password" placeholder="ADMIN_PASSWORD 값">
+  <input id="password" type="password" placeholder="본사에서 받은 매장 비밀번호">
+  <label>이 PC 이름 (본사 화면에 보이는 이름)</label>
+  <input id="pcName" maxlength="30" placeholder="예: 카운터 포스">
+  <div class="hint">비워 두면 윈도우 컴퓨터 이름(<span id="host"></span>)으로 보입니다. 포스인지 다른 컴퓨터인지 본사에서 구분할 때 씁니다.</div>
   <button id="save">저장하고 시작</button>
   <script>
     // 프로그램이 실제로 접속할 주소를 미리 보여 줌 (main.js 의 normalizeUrl 과 같은 규칙)
@@ -37,7 +40,7 @@
       preview.textContent = n ? (fixed ? '자동으로 고쳐서 접속합니다: ' : '접속할 직원 화면: ') + n + '/admin' : '';
     }
     url.addEventListener('input', renderPreview);
-    window.bultoonDesktop.getSettings().then((c) => { url.value = c.url || 'https://room-chat-o19j.onrender.com'; password.value = c.password || ''; renderPreview(); });
-    save.onclick = () => { if (!url.value.trim()) { alert('서버 주소를 입력하세요'); return; } window.bultoonDesktop.saveSettings({ url: url.value, password: password.value }); };
+    window.bultoonDesktop.getSettings().then((c) => { url.value = c.url || 'https://room-chat-o19j.onrender.com'; password.value = c.password || ''; pcName.value = c.pcName || ''; host.textContent = c.hostname || ''; renderPreview(); });
+    save.onclick = () => { if (!url.value.trim()) { alert('서버 주소를 입력하세요'); return; } window.bultoonDesktop.saveSettings({ url: url.value, password: password.value, pcName: pcName.value }); };
   </script>
 </body></html>

@@ -6,6 +6,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage } = require
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const CONFIG_FILE = path.join(app.getPath('userData'), 'config.json');
 let config = { url: '', password: '', bounds: null };
@@ -127,6 +128,9 @@ ipcMain.on('bultoon:ack', () => { stopReRaise(); backToNormal(); });
 ipcMain.on('bultoon:quit', () => { quitting = true; app.quit(); });
 ipcMain.on('bultoon:settings', () => openSettings());
 ipcMain.handle('app:version', () => app.getVersion());
+// 본사 화면에 보이는 이 PC 이름: 설정에서 정한 이름, 없으면 윈도우 컴퓨터 이름
+const pcName = () => String(config.pcName || os.hostname() || '').trim().slice(0, 30);
+ipcMain.handle('app:info', () => ({ version: app.getVersion(), pcName: pcName() }));
 
 // ---------- 자동 업데이트 ----------
 // 켜지고 1분 뒤, 그다음 2시간마다 깃허브에 새 버전이 있는지 확인 -> 있으면 뒤에서 받아 두고
@@ -156,15 +160,16 @@ function setupAutoUpdate() {
 // ---------- 설정 창 ----------
 function openSettings() {
   if (settingsWin) { settingsWin.focus(); return; }
-  settingsWin = new BrowserWindow({ width: 480, height: 470, title: '벌툰 채팅 설정', resizable: false, autoHideMenuBar: true, parent: win || undefined,
+  settingsWin = new BrowserWindow({ width: 480, height: 580, title: '벌툰 채팅 설정', resizable: false, autoHideMenuBar: true, parent: win || undefined,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true } });
   settingsWin.loadFile('settings.html');
   settingsWin.on('closed', () => { settingsWin = null; });
 }
-ipcMain.handle('settings:get', () => config);
+ipcMain.handle('settings:get', () => ({ ...config, pcName: config.pcName || '', hostname: os.hostname() }));
 ipcMain.handle('settings:save', (e, data) => {
   config.url = normalizeUrl(data.url);
   config.password = String(data.password || '').trim();
+  config.pcName = String(data.pcName || '').trim().slice(0, 30);
   saveConfig();
   if (!win) createWindow(); else { loadAdmin(); win.show(); }
   if (settingsWin) settingsWin.close();
