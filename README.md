@@ -53,24 +53,6 @@ npm start
 - **대화 기록·통계는 지우지 않습니다.** 지난 대화는 직원 화면 ☰ 메뉴 → 대화 기록(`/admin/log`)에서 날짜별로 보고 CSV로 받을 수 있습니다. (대화 기록은 `stats.jsonl`, 채팅방 대화는 `messages.json`에 따로 저장됩니다.)
 - 보관 시간은 환경변수 `CHAT_KEEP_HOURS`(기본 24)로 바꿀 수 있습니다.
 
-## 가맹용 서버 따로 운영하기
-
-직영점과 가맹점을 **데이터·매장 목록·비밀번호·본사 화면까지 완전히 나눠서** 쓰려면, 같은 저장소로 Render 서버를 하나 더 만듭니다.
-코드는 하나라서 기능을 고치면 두 서버에 같이 반영되고, 대화·통계·설정은 서버마다 따로 저장됩니다.
-
-1. Render 대시보드 → New → Web Service → 이 저장소 선택
-2. 이름(주소가 됨, 예: `bultoon-franchise-chat`), Region `Singapore`, Branch `main`, Build `npm ci`, Start `npm start`, 요금제 `Starter`(영구 디스크는 유료 요금제에서만)
-3. Advanced → Add Disk: Mount Path `/data`, 1GB
-4. Environment 에 아래를 넣고 만들기
-   - `DATA_DIR` = `/data`
-   - `SEED_STORES` = `off` (직영 매장 목록을 자동으로 만들지 않음)
-   - `ADMIN_PASSWORD` = 기본 매장 직원 비밀번호
-   - `MASTER_PASSWORD` = 가맹 본사 비밀번호 (`ADMIN_PASSWORD`와 다르게)
-   - `STORE_NAME` = 기본 매장 이름, `ROOM_COUNT` = 기본 매장 방 개수
-5. 새 주소의 `/hq`에서 가맹점을 추가합니다. 포스 프로그램은 같은 설치 파일을 쓰고, 설정 창에 가맹 서버의 직원 주소를 넣으면 됩니다.
-
-- 가맹 서버만 업데이트를 늦게 받고 싶으면 그 서비스의 Settings → Auto-Deploy 를 끄고, 원할 때 Manual Deploy 로 올립니다.
-
 ## 설정 (환경변수)
 
 | 변수 | 기본값 | 설명 |
@@ -79,7 +61,7 @@ npm start
 | `ADMIN_PASSWORD` | `1234` | 기본 매장 직원 화면 비밀번호. **배포 전 반드시 변경** |
 | `MASTER_PASSWORD` | 없음 (`/hq` 꺼짐) | 본사 비밀번호. `/hq`와 모든 매장 화면에 통함. `ADMIN_PASSWORD`와 다른 값으로 **반드시 설정** |
 | `STORE_NAME` | `벌툰` | 기본 매장 이름 (`/hq`에서도 변경 가능) |
-| `SEED_STORES` | 켜짐 | `off`면 `stores.seed.json`의 직영 매장을 자동으로 만들지 않음 (가맹용 서버) |
+| `SEED_STORES` | 켜짐 | `off`면 `stores.seed.json`의 매장을 자동으로 만들지 않음 |
 | `CHAT_KEEP_HOURS` | `24` | 채팅방 대화를 보여 주는 시간. 지나면 채팅방에서 지움 (대화 기록·통계는 남음) |
 | `ROOM_COUNT` | `40` | 방 개수 (1번방 ~ N번방) |
 | `ROOM_NAMES` | 없음 | 방 이름 직접 지정. 예: `101호,102호,201호,글램핑A` |
