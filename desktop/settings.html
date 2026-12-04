@@ -13,8 +13,8 @@
 <body>
   <h2>벌툰 채팅 설정</h2>
   <label>서버 주소</label>
-  <input id="url" placeholder="https://room-chat-o19j.onrender.com">
-  <div class="hint">본사에서 받은 직원 주소를 그대로 붙여 넣으면 됩니다. 끝의 /admin 은 자동으로 정리합니다. (예: https://room-chat-o19j.onrender.com/s/k3m9q2x7wd)</div>
+  <input id="url" placeholder="본사에서 받은 직원 주소를 붙여 넣으세요">
+  <div class="hint">본사에서 받은 직원 주소를 그대로 붙여 넣으면 됩니다. 끝의 /admin 은 자동으로 정리합니다. (예: https://○○○.onrender.com/s/k3m9q2x7wd)</div>
   <div class="preview" id="preview"></div>
   <label>직원 비밀번호</label>
   <input id="password" type="password" placeholder="본사에서 받은 매장 비밀번호">
@@ -40,7 +40,7 @@
       preview.textContent = n ? (fixed ? '자동으로 고쳐서 접속합니다: ' : '접속할 직원 화면: ') + n + '/admin' : '';
     }
     url.addEventListener('input', renderPreview);
-    window.bultoonDesktop.getSettings().then((c) => { url.value = c.url || 'https://room-chat-o19j.onrender.com'; password.value = c.password || ''; pcName.value = c.pcName || ''; host.textContent = c.hostname || ''; renderPreview(); });
+    window.bultoonDesktop.getSettings().then((c) => { url.value = c.url || ''; password.value = c.password || ''; pcName.value = c.pcName || ''; host.textContent = c.hostname || ''; renderPreview(); });
     save.onclick = () => { if (!url.value.trim()) { alert('서버 주소를 입력하세요'); return; } window.bultoonDesktop.saveSettings({ url: url.value, password: password.value, pcName: pcName.value }); };
   </script>
 </body></html>

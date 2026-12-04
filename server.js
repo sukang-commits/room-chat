@@ -429,7 +429,9 @@ try { registry = JSON.parse(fs.readFileSync(STORES_FILE, 'utf8')); } catch (e) {
 function saveRegistry() { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(STORES_FILE, JSON.stringify(registry, null, 2)); }
 // ---------- 초기 매장 목록 (stores.seed.json): 서버가 켜질 때 아직 없는 매장을 한 번만 만듦. 지운 매장은 다시 만들지 않음 ----------
 const newPassword = () => { const chars = 'abcdefghjkmnpqrstuvwxyz23456789'; let p = ''; for (let i = 0; i < 8; i++) p += chars[crypto.randomInt(chars.length)]; return p; };
-try {
+// 가맹용처럼 따로 띄운 서버는 환경변수 SEED_STORES=off 로 직영 매장을 만들지 않음
+const SEED_OFF = /^(off|none|no|false|0)$/i.test(String(process.env.SEED_STORES || ''));
+if (!SEED_OFF) try {
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'stores.seed.json'), 'utf8'));
   registry._seeded = Array.isArray(registry._seeded) ? registry._seeded : [];
   let changed = false;
